@@ -1,3 +1,5 @@
+// v20261127a — IMPIANTI IN SVILUPPO: Polistena passa a "Permesso a costruire rilasciato" (badge verde con ✓,
+//   campo ok:true nella scheda); gli altri restano col badge arancio.
 // v20261105b — incassi dei clienti sempre in BLU (riquadri Incassato e barre incassi), come nei mastrini.
 // v20261105a — CONTRATTI: contano anche i pagamenti con causale investimenti imputati al contratto da
 //   Investimenti → Spese (es. il pagamento a NovaPower per DS).
@@ -3457,7 +3459,7 @@ async function fvImputaIncasso(movId, contrattoId) {
 var _FV_VETRINE = [
   { id: 'polistena', nome: 'Polistena', luogo: 'Polistena (RC) · c/da Primogenito',
     tipo: 'Serre fotovoltaiche', kwp: '974,4 kWp', energia: '≈ 1.214 MWh/anno', colture: 'Fragole, mirtilli, more e idroponica verticale',
-    file: 'fv-vetrina-polistena.html', ver: '20261029a', stato: 'In sviluppo' },
+    file: 'fv-vetrina-polistena.html', ver: '20261029a', stato: 'Permesso a costruire rilasciato', ok: true },
   { id: 'borgia', nome: 'Borgia', luogo: 'Borgia (CZ)',
     tipo: 'Serre fotovoltaiche est-ovest', kwp: '989,52 kWp · 1.596 moduli Jinko 620 Wp', energia: '≈ 1.423 MWh/anno',
     file: 'fv-vetrina-borgia.html', ver: '20261029a', stato: 'In sviluppo' },
@@ -3484,7 +3486,7 @@ function fvCaricaSviluppo() {
   _FV_VETRINE.filter(function (v) { return !v.cliente; }).forEach(function (v) {
     h += '<div style="background:var(--bg-card,var(--bg));border:0.5px solid var(--border);border-left:4px solid #c62828;border-radius:8px;padding:14px 16px;display:flex;flex-direction:column;gap:8px">'
       + '<div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline"><div style="font-size:17px;font-weight:600">' + esc(v.nome) + '</div>'
-      + '<span style="font-size:11px;padding:2px 8px;border-radius:10px;background:#FAEEDA;color:#633806">' + esc(v.stato) + '</span></div>'
+      + '<span style="font-size:11px;padding:2px 8px;border-radius:10px;' + (v.ok ? 'background:#E1F5EE;color:#085041' : 'background:#FAEEDA;color:#633806') + '">' + (v.ok ? '✓ ' : '') + esc(v.stato) + '</span></div>'
       + '<div style="font-size:12px;color:var(--text-muted)">' + esc(v.luogo) + '</div>'
       + '<div style="font-size:13px">' + esc(v.tipo) + ' · <b>' + esc(v.kwp) + '</b> · ' + esc(v.energia) + '</div>'
       + (v.colture ? '<div style="font-size:12px;color:#2e7d32">🌱 ' + esc(v.colture) + '</div>' : '')
