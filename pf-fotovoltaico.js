@@ -1,3 +1,5 @@
+// v20261127b — IMPIANTI IN SVILUPPO: pulsante verde "📄 Documento di progetto" sulla scheda di Polistena,
+//   scarica fv-doc-polistena.pdf (frutti rossi e fotovoltaico, 8 pagine). Campo doc:{file,ver,nome,titolo}.
 // v20261127a — IMPIANTI IN SVILUPPO: Polistena passa a "Permesso a costruire rilasciato" (badge verde con ✓,
 //   campo ok:true nella scheda); gli altri restano col badge arancio.
 // v20261105b — incassi dei clienti sempre in BLU (riquadri Incassato e barre incassi), come nei mastrini.
@@ -3459,7 +3461,8 @@ async function fvImputaIncasso(movId, contrattoId) {
 var _FV_VETRINE = [
   { id: 'polistena', nome: 'Polistena', luogo: 'Polistena (RC) · c/da Primogenito',
     tipo: 'Serre fotovoltaiche', kwp: '974,4 kWp', energia: '≈ 1.214 MWh/anno', colture: 'Fragole, mirtilli, more e idroponica verticale',
-    file: 'fv-vetrina-polistena.html', ver: '20261029a', stato: 'Permesso a costruire rilasciato', ok: true },
+    file: 'fv-vetrina-polistena.html', ver: '20261029a', stato: 'Permesso a costruire rilasciato', ok: true,
+    doc: { file: 'fv-doc-polistena.pdf', ver: '20261127b', nome: 'Polistena_Frutti_Rossi_e_Fotovoltaico.pdf', titolo: 'Documento di progetto (PDF, 8 pagine)' } },
   { id: 'borgia', nome: 'Borgia', luogo: 'Borgia (CZ)',
     tipo: 'Serre fotovoltaiche est-ovest', kwp: '989,52 kWp · 1.596 moduli Jinko 620 Wp', energia: '≈ 1.423 MWh/anno',
     file: 'fv-vetrina-borgia.html', ver: '20261029a', stato: 'In sviluppo' },
@@ -3493,6 +3496,7 @@ function fvCaricaSviluppo() {
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">'
       + '<button class="btn-primary" style="font-size:12px;padding:7px 12px" onclick="fvApriVetrina(\'' + v.id + '\')">🌐 Apri la vetrina</button>'
       + '<button class="btn-primary" style="font-size:12px;padding:7px 12px;background:var(--bg);color:var(--text);border:0.5px solid var(--border)" onclick="fvScaricaVetrina(\'' + v.id + '\')">⬇️ Scarica pagina cliente</button>'
+      + (v.doc ? '<a class="btn-primary" style="font-size:12px;padding:7px 12px;background:#2e7d32;border-color:#2e7d32;color:#fff;text-decoration:none;display:inline-flex;align-items:center" href="' + v.doc.file + '?v=' + v.doc.ver + '" download="' + esc(v.doc.nome) + '" title="' + esc(v.doc.titolo) + '">📄 Documento di progetto</a>' : '')
       + '</div></div>';
   });
   h += '</div>';
