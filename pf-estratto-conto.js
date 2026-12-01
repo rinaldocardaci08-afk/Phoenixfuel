@@ -1,3 +1,7 @@
+// v20261201a — fatture ANNULLATE (storna e riemetti): escono dai conteggi di aperte e scadute e compaiono in
+//              elenco col badge Annullata (richiede la vista del 01/12/2026). Saldo NEGATIVO ora visibile:
+//              se il cliente ha versato piu' del totale della fattura si vede 'a credito cliente', in riga,
+//              in stampa e in un avviso sopra l'elenco. Prima il saldo negativo usciva come trattino.
 // v20260923a — pannello Fido da Ordini: i dati del cliente si caricano sempre
 //              se non ci sono GIA' PER QUEL CLIENTE. Prima bastava aver aperto
 //              l'estratto conto di un altro cliente perche' il caricamento
@@ -1744,12 +1748,31 @@ function _ecRenderCliente() {
   html += _ecRenderAging(aging);
   html += '</div>';
 
+  // v20261201a — somme versate in piu' dal cliente: vanno viste, non dedotte
+  html += _ecAvvisoCreditoCliente(fattCli);
+
   // Estratto conto fatture
   html += _ecRenderEstrattoFatture(fattCli);
 
   return html;
 }
 
+
+// v20261201a — fatture su cui il cliente ha versato piu' del totale. Nasce quando una fattura
+// gia' incassata viene stornata e riemessa con un importo piu' basso: l'incasso segue la
+// fattura nuova e la differenza resta a favore del cliente finche' non la si sistema.
+function _ecFattureACredito(fattCli) {
+  return (fattCli || []).filter(function (f) { return f.stato_pagamento !== 'annullata' && Number(f.saldo_residuo) < -0.005; });
+}
+function _ecAvvisoCreditoCliente(fattCli) {
+  var lista = _ecFattureACredito(fattCli);
+  if (!lista.length) return '';
+  var tot = lista.reduce(function (s, f) { return s - Number(f.saldo_residuo || 0); }, 0);
+  return '<div style="background:#E6F1FB;border-left:3px solid #378ADD;border-radius:0 8px 8px 0;padding:10px 13px;margin-bottom:14px;font-size:12px;color:#0C447C;line-height:1.6">'
+    + '<strong>Il cliente ha versato ' + _ecFmtDec(tot) + ' in più</strong> del totale fatturato su '
+    + lista.map(function (f) { return _ecEsc(f.numero || '') + '/' + _ecEsc(String(f.anno || '')) + ' (' + _ecFmtDec(-Number(f.saldo_residuo)) + ')'; }).join(', ')
+    + '.<br><span style="color:#444">È una somma a suo favore: va portata come acconto su un\'altra fattura oppure restituita. Finché resta lì non è contata nel credito aperto.</span></div>';
+}
 
 function _ecCalcolaPuntualita(fattCli) {
   // Per ora calcolo basato sui giorni medi di ritardo delle fatture scadute aperte
@@ -2169,7 +2192,13 @@ function _ecRenderEstrattoFatture(fattCli) {
       html += '<td style="padding:5px 9px;text-align:right;font-family:var(--font-mono)">' + _ecFmtDec(f.importo_totale) + '</td>';
       html += '<td style="padding:5px 9px;text-align:right;font-family:var(--font-mono);color:' + (Number(f.importo_incassato) > 0 ? '#27500A' : '#888') + '">'
         + (Number(f.importo_incassato) > 0 ? _ecFmtDec(f.importo_incassato) : '—') + '</td>';
-      html += '<td style="padding:5px 9px;text-align:right;font-family:var(--font-mono);font-weight:' + (Number(f.saldo_residuo) > 0 ? '600' : 'normal') + ';color:' + (Number(f.saldo_residuo) > 0 ? (isScad ? '#791F1F' : '#412402') : '#888') + '">' + (Number(f.saldo_residuo) > 0 ? _ecFmtDec(f.saldo_residuo) : '—') + '</td>';
+      // v20261201a — saldo negativo: il cliente ha versato piu' del totale (succede dopo uno
+      // "storna e riemetti" con importo piu' basso). Prima usciva un trattino e il credito spariva.
+      var _aCred = Number(f.saldo_residuo) < -0.005 && f.stato_pagamento !== 'annullata';
+      html += '<td style="padding:5px 9px;text-align:right;font-family:var(--font-mono);font-weight:' + (Number(f.saldo_residuo) > 0 || _aCred ? '600' : 'normal') + ';color:' + (_aCred ? '#0C447C' : (Number(f.saldo_residuo) > 0 ? (isScad ? '#791F1F' : '#412402') : '#888')) + '"'
+        + (_aCred ? ' title="Il cliente ha versato più del totale di questa fattura"' : '') + '>'
+        + (_aCred ? '− ' + _ecFmtDec(-Number(f.saldo_residuo)) + '<div style="font-size:9px;font-weight:400">a credito cliente</div>'
+                  : (Number(f.saldo_residuo) > 0 ? _ecFmtDec(f.saldo_residuo) : '—')) + '</td>';
       // il badge dello STATO e' il richiamo alla modifica del pagamento
       // (come il badge PAGATO dei fornitori), non l'importo incassato
       var _cliccabile = Number(f.importo_incassato) > 0 && _fid && !f._ordine;
@@ -2201,7 +2230,8 @@ function _ecCambiaFiltroFatture(filtro) {
 
 function _ecBadgeStato(stato, isScad) {
   var bg, color, label;
-  if (stato === 'saldata') { bg = '#E6F1FB'; color = '#0C447C'; label = 'Pagata'; }
+  if (stato === 'annullata') { bg = '#FFE4E4'; color = '#C62828'; label = 'Annullata'; }
+  else if (stato === 'saldata') { bg = '#E6F1FB'; color = '#0C447C'; label = 'Pagata'; }
   else if (stato === 'parziale') { bg = '#FAEEDA'; color = '#BA7517'; label = 'Parziale'; }
   else if (isScad) { bg = '#FCEBEB'; color = '#A32D2D'; label = 'Scaduta'; }
   else { bg = '#EAF3DE'; color = '#27500A'; label = 'Aperta'; }
@@ -2496,6 +2526,7 @@ function _ecStampaEstratto() {
     // v20260820b — gli ordini non hanno numero ne stato di pagamento:
     // sono merce consegnata e non ancora fatturata, e va detto cosi.
     if (f._ordine) statoBadge = '<span class="badge badge-grigio">Da fatturare</span>';
+    else if (f.stato_pagamento === 'annullata') statoBadge = '<span class="badge badge-grigio">Annullata</span>';
     else if (f.stato_pagamento === 'saldata') statoBadge = '<span class="badge badge-grigio">Pagata</span>';
     else if (isScad) statoBadge = '<span class="badge badge-giallo">Scaduta ' + giorni + 'gg</span>';
     else if (f.stato_pagamento === 'parziale') statoBadge = '<span class="badge badge-giallo">Parziale</span>';
@@ -2514,7 +2545,9 @@ function _ecStampaEstratto() {
     html += '<td class="num">€ ' + _ecFmtDec(f.importo_totale) + '</td>';
     html += '<td class="num">' + (Number(f.importo_incassato) > 0 ? '€ ' + _ecFmtDec(f.importo_incassato) : '<span style="color:#888">—</span>') + '</td>';
     var saldoCls = (isScad && Number(f.saldo_residuo) > 0) ? 'num row-saldo' : 'num';
-    html += '<td class="' + saldoCls + '">' + (Number(f.saldo_residuo) > 0 ? '€ ' + _ecFmtDec(f.saldo_residuo) : '<span style="color:#888">—</span>') + '</td>';
+    html += '<td class="' + saldoCls + '">' + (Number(f.saldo_residuo) > 0 ? '€ ' + _ecFmtDec(f.saldo_residuo)
+      : (Number(f.saldo_residuo) < -0.005 && f.stato_pagamento !== 'annullata' ? '− € ' + _ecFmtDec(-Number(f.saldo_residuo)) + '<div style="font-size:7pt;color:#555">a Vs. credito</div>'
+                                                                              : '<span style="color:#888">—</span>')) + '</td>';
     html += '<td style="text-align:center">' + statoBadge + '</td>';
     html += '</tr>';
   });
