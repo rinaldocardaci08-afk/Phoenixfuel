@@ -1,3 +1,6 @@
+// v20261201a — STORNA E RIEMETTI: dal dettaglio fattura si annulla la fattura (numero bruciato, nota di credito
+//   facoltativa) e si riemette con numero nuovo; consegne, incassi e rate passano sulla nuova, importi dagli ordini.
+//   Badge ANNULLATA in elenco e dettaglio. Richiede la SQL del 01/12/2026.
 // ╔══════════════════════════════════════════════════════════════╗
 // ║  pf-fatture.js  — Modulo Fatturazione PhoenixFuel           ║
 // ║  Funzionalità:                                              ║
@@ -289,6 +292,7 @@ async function caricaFatture(){
       'uncertain': '<span style="background:#D4A017;color:#fff;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700">⚠ Revisione</span>',
       'orphan':    '<span style="background:#A32D2D;color:#fff;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700">✗ Orfana</span>',
       'pending':   '<span style="background:#888;color:#fff;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700">· Pending</span>',
+      'annullata': '<span style="background:#FFE4E4;color:#C62828;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700">ANNULLATA</span>',
     };
     return map[st] || `<span style="background:#ccc;padding:2px 8px;border-radius:10px;font-size:10px">${_esc(st||'—')}</span>`;
   };
@@ -1861,6 +1865,30 @@ async function apriDettaglioFattura(id){
   const { data: f, error: errF } = await sb.from('fatture_emesse').select('*').eq('id', id).single();
   if(errF || !f){ toast('Fattura non trovata: ' + (errF?.message||'')); return; }
 
+  // 01/12/2026 — storna e riemetti: rimando fra la fattura annullata e quella che la sostituisce
+  let _srBanner = '';
+  const _srAltroId = f.sostituita_da_id || f.sostituisce_id || null;
+  let _srAltro = null;
+  if (_srAltroId) {
+    const _rx = await sb.from('fatture_emesse').select('id,numero,anno,data').eq('id', _srAltroId).maybeSingle();
+    _srAltro = _rx.data || null;
+  }
+  const _srLink = _srAltro
+    ? `<a href="#" onclick="apriDettaglioFattura('${_srAltro.id}');return false" style="font-weight:700;color:inherit">${_esc(_srAltro.numero)}/${_srAltro.anno||'?'} del ${_fmtD(_srAltro.data)}</a>`
+    : '';
+  if (f.match_status === 'annullata') {
+    const _nc = f.nota_credito_numero
+      ? 'Nota di credito n. <strong>' + _esc(f.nota_credito_numero) + '</strong>' + (f.nota_credito_data ? ' del ' + _fmtD(f.nota_credito_data) : '')
+      : 'Nota di credito non ancora registrata';
+    _srBanner = `<div style="background:#FCEBEB;border-left:4px solid #A32D2D;border-radius:0 8px 8px 0;padding:10px 12px;margin-bottom:12px;font-size:12px;color:#791F1F;line-height:1.5">
+      <strong>FATTURA ANNULLATA</strong> — il numero non è riutilizzabile.${_srLink ? ' Sostituita dalla fattura ' + _srLink + '.' : ''}<br>${_nc}.
+    </div>`;
+  } else if (f.sostituisce_id && _srLink) {
+    _srBanner = `<div style="background:#E6F1FB;border-left:4px solid #378ADD;border-radius:0 8px 8px 0;padding:10px 12px;margin-bottom:12px;font-size:12px;color:#0C447C">
+      Riemessa in sostituzione della fattura ${_srLink}, annullata.
+    </div>`;
+  }
+
   const [{ data: righe }, { data: pagamenti }, { data: ordCollegati }] = await Promise.all([
     sb.from('fatture_righe').select('*').eq('fattura_id', id).order('numero_linea'),
     sb.from('fatture_pagamenti').select('*').eq('fattura_id', id).order('data_scadenza'),
@@ -1883,6 +1911,7 @@ async function apriDettaglioFattura(id){
     'uncertain': '<span style="background:#D4A017;color:#fff;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700">⚠ Revisione</span>',
     'orphan':    '<span style="background:#A32D2D;color:#fff;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700">✗ Orfana</span>',
     'pending':   '<span style="background:#888;color:#fff;padding:2px 8px;border-radius:10px;font-size:10px">· Pending</span>',
+    'annullata': '<span style="background:#FFE4E4;color:#C62828;padding:2px 8px;border-radius:10px;font-size:10px;font-weight:700">ANNULLATA</span>',
   }[f.match_status] || `<span>${_esc(f.match_status||'—')}</span>`;
 
   // Calcolo riga-per-riga: score e ordini collegati
@@ -1949,6 +1978,7 @@ async function apriDettaglioFattura(id){
   const html = `
     <div style="font-size:13px;max-width:1000px">
       <h2 style="margin:0 0 8px 0;color:#26215C">Fattura ${_esc(f.numero)}/${f.anno||'?'}</h2>
+      ${_srBanner}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px">
         <div><span style="color:var(--text-muted);font-size:11px">N° Fattura</span><div style="font-weight:700;font-size:16px">${_esc(f.numero)}/${f.anno||'?'}</div></div>
         <div><span style="color:var(--text-muted);font-size:11px">Match</span><div style="margin-top:2px">${matchBadge}${f.match_score!=null ? ' <span style="font-size:10px;color:var(--text-muted)">score '+f.match_score+'/5</span>' : ''}</div></div>
@@ -1993,12 +2023,455 @@ async function apriDettaglioFattura(id){
       ${f.note ? `<div style="margin-top:10px;font-size:11px;color:var(--text-muted)">Note: ${_esc(f.note)}</div>` : ''}
 
       <div style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px">
-        <button onclick="apriModificaFattura('${f.id}')" title="Correggi numero o data di questa fattura" style="background:var(--bg);color:var(--text);border:0.5px solid var(--border);border-radius:6px;padding:8px 14px;font-size:12px;cursor:pointer;font-weight:600">✏️ Modifica numero / data</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${f.match_status === 'annullata' ? `
+            <button onclick="apriNotaCreditoFattura('${f.id}')" title="Registra o correggi numero e data della nota di credito" style="background:var(--bg);color:var(--text);border:0.5px solid var(--border);border-radius:6px;padding:8px 14px;font-size:12px;cursor:pointer;font-weight:600">🧾 Nota di credito</button>
+          ` : `
+            <button onclick="apriModificaFattura('${f.id}')" title="Correggi numero o data di questa fattura (errore di battitura)" style="background:var(--bg);color:var(--text);border:0.5px solid var(--border);border-radius:6px;padding:8px 14px;font-size:12px;cursor:pointer;font-weight:600">✏️ Modifica numero / data</button>
+            <button onclick="apriStornaRiemetti('${f.id}')" title="Hai emesso nota di credito e nuova fattura su Danea: annulla questa e riemettila con il numero nuovo" style="background:#FCEBEB;color:#A32D2D;border:0.5px solid #F09595;border-radius:6px;padding:8px 14px;font-size:12px;cursor:pointer;font-weight:600">🔁 Storna e riemetti</button>
+          `}
+        </div>
         <button class="btn-primary" onclick="chiudiModal()">Chiudi</button>
       </div>
     </div>
   `;
   apriModal(html);
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// STORNA E RIEMETTI (01/12/2026 — richiesta Rinaldo)
+// In Danea una fattura non si corregge: si emette NOTA DI CREDITO e si
+// riemette con un NUMERO NUOVO. Qui si fa lo stesso in un colpo solo:
+//  • la fattura vecchia resta in elenco ANNULLATA, a zero, numero bruciato,
+//    con numero/data della nota di credito (facoltativi) e il rimando alla nuova;
+//  • nasce la fattura nuova, con TUTTE le consegne della vecchia;
+//  • gli importi della nuova si ricalcolano dagli ORDINI (riga per riga);
+//  • gli incassi gia' registrati passano sulla nuova: se il totale cambia,
+//    l'estratto conto mostra da solo il residuo (credito o debito verso il cliente);
+//  • l'intestazione puo' essere presa dall'anagrafica attuale del cliente:
+//    le fatture vecchie non cambiano, ognuna conserva la sua intestazione.
+// Blocchi: fattura in un modulo di anticipo ancora aperto; numero nuovo gia' usato.
+// Richiede la SQL del 01/12/2026 (colonne nota_credito_* / sostituita_da_id /
+// sostituisce_id e stato 'annullata' ammesso): se manca, si ferma PRIMA di scrivere.
+// ═══════════════════════════════════════════════════════════════════
+var _fattSr = null;
+
+function _fattSrR2(v){ return Math.round((Number(v) || 0) * 100) / 100; }
+function _fattSrAliq(o){ var a = Number(o && o.iva); if (a > 0) return a; return String((o && o.prodotto) || '').toLowerCase().indexOf('agricolo') >= 0 ? 10 : 22; }
+function _fattSrMsg(html){ var el = document.getElementById('sr-msg'); if (el) el.innerHTML = html ? '<div style="background:#FCEBEB;border-left:3px solid #A32D2D;border-radius:0 6px 6px 0;padding:8px 10px;font-size:12px;color:#791F1F;margin-top:10px">' + html + '</div>' : ''; }
+
+// Intestazione presa dall'anagrafica attuale del cliente
+function _fattSrIntestazioneDaCliente(cl){
+  if (!cl) return null;
+  return {
+    cessionario_denominazione: (cl.ragione_sociale || cl.nome || '').trim(),
+    cessionario_piva: cl.piva || null,
+    cessionario_codfiscale: cl.codice_fiscale || null,
+    cessionario_indirizzo: cl.indirizzo || null,
+    cessionario_cap: cl.cap || null,
+    cessionario_comune: cl.citta || null,
+    cessionario_provincia: cl.provincia || null
+  };
+}
+function _fattSrIntestazioneDiversa(f, nuova){
+  if (!nuova) return false;
+  var campi = ['cessionario_denominazione','cessionario_piva','cessionario_codfiscale','cessionario_indirizzo','cessionario_cap','cessionario_comune','cessionario_provincia'];
+  return campi.some(function(k){ return String(f[k] || '').trim().toLowerCase() !== String(nuova[k] || '').trim().toLowerCase(); });
+}
+function _fattSrIntestazioneTesto(x){
+  return [x.cessionario_denominazione, x.cessionario_piva ? 'P.IVA ' + x.cessionario_piva : '', x.cessionario_indirizzo, x.cessionario_cap, x.cessionario_comune, x.cessionario_provincia ? '(' + x.cessionario_provincia + ')' : '']
+    .filter(Boolean).join(' · ');
+}
+
+// Ricalcolo delle righe dagli ordini collegati. Funzione pura: non legge e non scrive.
+// Le righe senza ordine (note, servizi) restano come sono.
+function _fattSrCalcola(righe, ordini){
+  var rigaSet = {}; (righe || []).forEach(function(r){ rigaSet[r.id] = true; });
+  var perRiga = {}, senzaRiga = 0;
+  (ordini || []).forEach(function(o){
+    if (o.fattura_riga_id && rigaSet[o.fattura_riga_id]) { (perRiga[o.fattura_riga_id] = perRiga[o.fattura_riga_id] || []).push(o); }
+    else senzaRiga++;
+  });
+  var imp = 0, iva = 0;
+  var out = (righe || []).map(function(r){
+    var os = perRiga[r.id];
+    if (!os) {
+      var t0 = Number(r.prezzo_totale || 0), a0 = Number(r.aliquota_iva || 0);
+      imp += t0; iva += t0 * a0 / 100;
+      return { id: r.id, cambia: false };
+    }
+    var q = 0, t = 0;
+    os.forEach(function(o){
+      var l = Number(o.litri || 0);
+      q += l;
+      t += (Number(o.costo_litro || 0) + Number(o.trasporto_litro || 0) + Number(o.margine || 0)) * l;
+    });
+    t = _fattSrR2(t);
+    var al = _fattSrAliq(os[0]);
+    imp += t; iva += t * al / 100;
+    return { id: r.id, cambia: true, quantita: q, prezzo_totale: t, prezzo_unitario: q > 0 ? Number((t / q).toFixed(6)) : 0, aliquota_iva: al };
+  });
+  imp = _fattSrR2(imp); iva = _fattSrR2(iva);
+  return { righe: out, senzaRiga: senzaRiga, imponibile: imp, iva: iva, totale: _fattSrR2(imp + iva) };
+}
+
+async function _fattSrCarica(id){
+  var fx = await sb.from('fatture_emesse').select('*').eq('id', id).single();
+  if (fx.error || !fx.data) throw new Error('Fattura non trovata');
+  var f = fx.data;
+
+  var righe = await _pfFetchAllPages(function(){
+    return sb.from('fatture_righe').select('id,numero_linea,prodotto_normalizzato,quantita,prezzo_unitario,prezzo_totale,aliquota_iva').eq('fattura_id', id);
+  });
+  righe = righe || [];
+
+  var campi = 'id,data,cliente,prodotto,litri,costo_litro,trasporto_litro,margine,iva,fattura_id,fattura_riga_id';
+  var mappa = {};
+  var a = await sb.from('ordini').select(campi).eq('fattura_id', id);
+  if (a.error) throw new Error('Lettura consegne: ' + a.error.message);
+  (a.data || []).forEach(function(o){ mappa[o.id] = o; });
+  var rigaIds = righe.map(function(r){ return r.id; });
+  for (var b = 0; b < rigaIds.length; b += 200) {
+    var r2 = await sb.from('ordini').select(campi).in('fattura_riga_id', rigaIds.slice(b, b + 200));
+    if (r2.error) throw new Error('Lettura consegne: ' + r2.error.message);
+    (r2.data || []).forEach(function(o){ mappa[o.id] = o; });
+  }
+  var ordini = Object.keys(mappa).map(function(k){ return mappa[k]; });
+
+  var an = await sb.from('anticipi_sbf_fatture').select('id,stato').eq('fattura_id', id).neq('stato', 'esclusa');
+  if (an.error) throw new Error('Lettura anticipi: ' + an.error.message);
+  var antAttivi = (an.data || []).filter(function(x){ return x.stato !== 'estinta'; });
+
+  var inc = await _pfFetchAllPages(function(){
+    return sb.from('foglio_giornale_riconciliazioni').select('id,importo_imputato').eq('fattura_emessa_id', id);
+  });
+  var incassato = _fattSrR2((inc || []).reduce(function(s, x){ return s + Number(x.importo_imputato || 0); }, 0));
+
+  var rt = await sb.from('fatture_pagamenti').select('id,importo').eq('fattura_id', id);
+  if (rt.error) throw new Error('Lettura rate: ' + rt.error.message);
+
+  var cl = null;
+  if (f.cliente_id) {
+    var rc = await sb.from('clienti').select('id,nome,ragione_sociale,piva,codice_fiscale,indirizzo,cap,citta,provincia').eq('id', f.cliente_id).maybeSingle();
+    cl = rc.data || null;
+  }
+  var intNuova = _fattSrIntestazioneDaCliente(cl);
+
+  return {
+    f: f, righe: righe, ordini: ordini, antAttivi: antAttivi,
+    nIncassi: (inc || []).length, incassato: incassato, rate: rt.data || [],
+    intNuova: intNuova, intDiversa: _fattSrIntestazioneDiversa(f, intNuova),
+    calc: _fattSrCalcola(righe, ordini)
+  };
+}
+
+// PASSO 1 — avvertimento
+async function apriStornaRiemetti(id){
+  try {
+    _fattSr = await _fattSrCarica(id);
+  } catch (e) { toast('Errore: ' + ((e && e.message) || e)); return; }
+  var S = _fattSr, f = S.f;
+  if (f.match_status === 'annullata') { toast('Questa fattura è già annullata'); return; }
+
+  var nCons = S.ordini.length;
+  var html = '<div style="font-size:13px;max-width:520px">'
+    + '<div style="background:#FCEBEB;border-left:4px solid #A32D2D;border-radius:0 8px 8px 0;padding:12px 14px;margin-bottom:14px">'
+    +   '<div style="font-size:16px;font-weight:700;color:#791F1F">⚠ Attenzione: stai modificando una fattura già emessa</div>'
+    + '</div>'
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">'
+    +   '<div><div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Fattura</div><div style="font-weight:700;font-family:var(--font-mono);font-size:15px">' + _esc(f.numero) + '/' + (f.anno || '?') + '</div><div style="font-size:11.5px">del ' + _fmtD(f.data) + '</div></div>'
+    +   '<div><div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Totale</div><div style="font-weight:700;font-family:var(--font-mono);font-size:15px">' + _fmtE(f.importo_totale) + '</div><div style="font-size:11.5px">' + nCons + (nCons === 1 ? ' consegna collegata' : ' consegne collegate') + '</div></div>'
+    +   '<div style="grid-column:1/-1"><div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Cliente</div><div style="font-weight:600">' + _esc(f.cessionario_denominazione || '—') + '</div></div>'
+    + '</div>';
+
+  if (S.antAttivi.length) {
+    html += '<div style="background:#FFF7E6;border-left:3px solid #D4A017;border-radius:0 6px 6px 0;padding:10px 12px;font-size:12px;color:#8B6A00;line-height:1.5">'
+      + '<strong>Non si può proseguire:</strong> questa fattura è in un modulo di anticipo ancora aperto. '
+      + 'Prima va tolta dal modulo (o registrato il rientro) nella sezione Anticipi, poi si può stornare e riemettere.</div>'
+      + '<div style="margin-top:16px;text-align:right"><button class="btn-primary" onclick="chiudiModal()">Chiudi</button></div></div>';
+    apriModal(html);
+    return;
+  }
+
+  html += '<div style="font-size:12px;line-height:1.6;color:var(--text)">Proseguendo:'
+    + '<ul style="margin:6px 0 0 18px;padding:0">'
+    +   '<li>la fattura <strong>' + _esc(f.numero) + '</strong> resta in elenco come <strong>ANNULLATA</strong>, a zero: il numero non sarà più utilizzabile;</li>'
+    +   '<li>nasce una fattura con il <strong>numero nuovo</strong> che scrivi, con ' + (nCons === 1 ? 'la stessa consegna' : 'tutte le ' + nCons + ' consegne') + ';</li>'
+    +   '<li>gli importi della nuova si ricalcolano dagli ordini.</li>'
+    + '</ul></div>';
+  if (S.nIncassi > 0) {
+    html += '<div style="background:#E6F1FB;border-left:3px solid #378ADD;border-radius:0 6px 6px 0;padding:8px 10px;font-size:12px;color:#0C447C;margin-top:10px">'
+      + 'Su questa fattura risultano incassi per <strong>' + _fmtE(S.incassato) + '</strong>: passeranno sulla fattura nuova.</div>';
+  }
+  html += '<div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px">'
+    + '<button onclick="chiudiModal()" style="padding:9px 16px;border:0.5px solid var(--border);border-radius:6px;background:var(--bg);cursor:pointer;font-size:12px">Annulla</button>'
+    + '<button onclick="fattSrForm()" style="padding:9px 16px;border:0;border-radius:6px;background:#A32D2D;color:#fff;cursor:pointer;font-size:12px;font-weight:600">Ho capito, continua</button>'
+    + '</div></div>';
+  apriModal(html);
+}
+
+// PASSO 2 — dati della fattura nuova e della nota di credito
+function fattSrForm(){
+  var S = _fattSr;
+  if (!S) { toast('Riapri il dettaglio della fattura'); return; }
+  var f = S.f, C = S.calc;
+  var vecchio = _fattSrR2(f.importo_totale);
+  var diff = _fattSrR2(C.totale - vecchio);
+  var lbl = 'font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px';
+  var inp = 'width:100%;padding:9px;margin-top:4px;border:0.5px solid var(--border);border-radius:6px;font-size:14px;box-sizing:border-box';
+
+  var html = '<div style="font-size:13px;max-width:560px">'
+    + '<h2 style="margin:0 0 4px 0;color:#26215C">Storna e riemetti</h2>'
+    + '<div style="font-size:11.5px;color:var(--text-muted);margin-bottom:14px">' + _esc(f.cessionario_denominazione || '—') + ' · fattura da stornare <strong>' + _esc(f.numero) + '/' + (f.anno || '?') + '</strong> del ' + _fmtD(f.data) + '</div>'
+
+    + '<div style="font-weight:600;font-size:12px;margin-bottom:6px">Fattura nuova</div>'
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">'
+    +   '<div><label style="' + lbl + '">N° fattura nuova *</label><input id="sr-numero" type="text" autocomplete="off" style="' + inp + ';font-family:var(--font-mono)"></div>'
+    +   '<div><label style="' + lbl + '">Data fattura nuova *</label><input id="sr-data" type="date" value="' + _oggi() + '" style="' + inp + '"></div>'
+    + '</div>'
+
+    + '<div style="font-weight:600;font-size:12px;margin:14px 0 6px">Nota di credito <span style="font-weight:400;color:var(--text-muted)">(facoltativa: si può aggiungere dopo)</span></div>'
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">'
+    +   '<div><label style="' + lbl + '">N° nota di credito</label><input id="sr-nc-numero" type="text" autocomplete="off" style="' + inp + ';font-family:var(--font-mono)"></div>'
+    +   '<div><label style="' + lbl + '">Data nota di credito</label><input id="sr-nc-data" type="date" style="' + inp + '"></div>'
+    + '</div>'
+
+    + '<div style="background:var(--bg);border-radius:8px;padding:12px;margin-top:14px">'
+    +   '<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px">'
+    +     '<div><div style="font-size:10px;color:var(--text-muted)">Fattura stornata</div><div style="font-family:var(--font-mono);font-weight:600">' + _fmtE(vecchio) + '</div></div>'
+    +     '<div><div style="font-size:10px;color:var(--text-muted)">Fattura nuova (dagli ordini)</div><div style="font-family:var(--font-mono);font-weight:700;color:var(--primary)">' + _fmtE(C.totale) + '</div><div style="font-size:10px;color:var(--text-muted)">imponibile ' + _fmtE(C.imponibile) + ' + IVA ' + _fmtE(C.iva) + '</div></div>'
+    +     '<div><div style="font-size:10px;color:var(--text-muted)">Differenza</div><div style="font-family:var(--font-mono);font-weight:600;color:' + (Math.abs(diff) < 0.005 ? '#3B6D11' : '#B02A1A') + '">' + (Math.abs(diff) < 0.005 ? 'nessuna' : (diff > 0 ? '+' : '−') + ' ' + _fmtE(Math.abs(diff))) + '</div></div>'
+    +   '</div>';
+  if (S.nIncassi > 0) {
+    var res = _fattSrR2(C.totale - S.incassato);
+    var txt = Math.abs(res) < 0.005 ? 'la fattura nuova risulterà saldata'
+      : (res > 0 ? 'resteranno <strong>' + _fmtE(res) + '</strong> da incassare dal cliente'
+                 : 'il cliente avrà versato <strong>' + _fmtE(-res) + '</strong> in più: resta a suo credito in estratto conto');
+    html += '<div style="margin-top:10px;font-size:12px;color:#0C447C">Già incassato ' + _fmtE(S.incassato) + ': ' + txt + '.</div>';
+  }
+  if (C.senzaRiga > 0) {
+    html += '<div style="margin-top:10px;font-size:11.5px;color:#8B6A00">' + C.senzaRiga + (C.senzaRiga === 1 ? ' consegna è collegata' : ' consegne sono collegate') + ' alla fattura senza una riga propria: per quelle l\'importo resta quello della fattura stornata.</div>';
+  }
+  html += '</div>';
+
+  if (S.intNuova && S.intDiversa) {
+    html += '<div style="border:0.5px solid var(--border);border-radius:8px;padding:10px 12px;margin-top:12px;font-size:12px;line-height:1.5">'
+      + '<div style="font-weight:600;margin-bottom:4px">Intestazione</div>'
+      + '<div style="color:var(--text-muted)">Sulla fattura stornata: ' + _esc(_fattSrIntestazioneTesto(f)) + '</div>'
+      + '<div>In anagrafica oggi: ' + _esc(_fattSrIntestazioneTesto(S.intNuova)) + '</div>'
+      + '<label style="display:flex;align-items:center;gap:8px;margin-top:8px;cursor:pointer"><input type="checkbox" id="sr-usa-anag"> Intesta la fattura nuova con i dati di oggi dell\'anagrafica</label>'
+      + '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">Le fatture già emesse non cambiano: ognuna conserva la sua intestazione.</div>'
+      + '</div>';
+  }
+
+  html += '<div id="sr-msg"></div>'
+    + '<div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px">'
+    + '<button onclick="chiudiModal()" style="padding:9px 16px;border:0.5px solid var(--border);border-radius:6px;background:var(--bg);cursor:pointer;font-size:12px">Annulla</button>'
+    + '<button id="sr-btn" onclick="fattSrSalva()" style="padding:9px 16px;border:0;border-radius:6px;background:#A32D2D;color:#fff;cursor:pointer;font-size:12px;font-weight:600">Storna e riemetti</button>'
+    + '</div></div>';
+  apriModal(html);
+}
+
+// Riporta tutto sulla fattura vecchia se qualcosa va storto a meta'
+async function _fattSrIndietro(S, nuovaId){
+  var f = S.f;
+  if (nuovaId) {
+    await sb.from('ordini').update({ fattura_id: f.id }).eq('fattura_id', nuovaId);
+    await sb.from('foglio_giornale_riconciliazioni').update({ fattura_emessa_id: f.id }).eq('fattura_emessa_id', nuovaId);
+    await sb.from('fatture_pagamenti').update({ fattura_id: f.id }).eq('fattura_id', nuovaId);
+    await sb.from('fatture_righe').update({ fattura_id: f.id }).eq('fattura_id', nuovaId);
+    await sb.from('fatture_emesse').delete().eq('id', nuovaId);
+  }
+  await sb.from('fatture_emesse').update({
+    match_status: f.match_status, importo_totale: f.importo_totale, imponibile_totale: f.imponibile_totale, iva_totale: f.iva_totale,
+    note: f.note || null, nota_credito_numero: f.nota_credito_numero || null, nota_credito_data: f.nota_credito_data || null, sostituita_da_id: null
+  }).eq('id', f.id);
+}
+
+async function fattSrSalva(){
+  var S = _fattSr;
+  if (!S) { toast('Riapri il dettaglio della fattura'); return; }
+  if (S.inCorso) return;
+  var f = S.f, C = S.calc;
+  var g = function(id){ var el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+  var numero = g('sr-numero'), data = g('sr-data'), ncNum = g('sr-nc-numero'), ncData = g('sr-nc-data');
+  var elAn = document.getElementById('sr-usa-anag');
+  var usaAnag = !!(elAn && elAn.checked && S.intNuova);
+  _fattSrMsg('');
+
+  if (!numero) { _fattSrMsg('Scrivi il numero della fattura nuova.'); return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) { _fattSrMsg('La data della fattura nuova non è valida.'); return; }
+  if (ncData && !/^\d{4}-\d{2}-\d{2}$/.test(ncData)) { _fattSrMsg('La data della nota di credito non è valida.'); return; }
+  var anno = Number(data.slice(0, 4));
+
+  S.inCorso = true;
+  var btn = document.getElementById('sr-btn');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ Attendere…'; }
+  var fine = function(msg){ S.inCorso = false; if (btn) { btn.disabled = false; btn.textContent = 'Storna e riemetti'; } if (msg) _fattSrMsg(msg); };
+
+  try {
+    // 0) le colonne nuove ci sono? Se no ci si ferma prima di scrivere qualunque cosa
+    var pc = await sb.from('fatture_emesse').select('id,nota_credito_numero,nota_credito_data,sostituita_da_id,sostituisce_id').limit(1);
+    if (pc.error) { fine('Mancano le colonne per lo storno nel database: va lanciata la SQL del 01/12/2026. Non è stato modificato nulla.<br><span style="font-size:11px">' + _esc(pc.error.message) + '</span>'); return; }
+
+    // 1) numero nuovo libero?
+    var q = sb.from('fatture_emesse').select('id,numero,data,cessionario_denominazione,match_status').eq('numero', numero).eq('anno', anno);
+    if (f.cedente_piva) q = q.eq('cedente_piva', f.cedente_piva);
+    var dp = await q;
+    if (dp.error) { fine('Errore verifica numero: ' + _esc(dp.error.message)); return; }
+    if (dp.data && dp.data.length) {
+      var d0 = dp.data[0];
+      fine(d0.id === f.id
+        ? 'Il numero ' + _esc(numero) + '/' + anno + ' è quello della fattura che stai stornando: serve il numero NUOVO emesso da Danea.'
+        : 'Il numero ' + _esc(numero) + '/' + anno + ' è già usato: fattura di ' + _esc(d0.cessionario_denominazione || '?') + ' del ' + _fmtD(d0.data) + (d0.match_status === 'annullata' ? ' (annullata)' : '') + '. Non è stato modificato nulla.');
+      return;
+    }
+
+    var oggiIt = _fmtD(_oggi());
+    var ncTxt = ncNum ? ' — nota di credito n. ' + ncNum + (ncData ? ' del ' + _fmtD(ncData) : '') : '';
+    var notaVecchia = 'STORNATA il ' + oggiIt + ncTxt + ' — sostituita dalla fattura n. ' + numero + ' del ' + _fmtD(data);
+    var notaNuova = 'Riemessa il ' + oggiIt + ' in sostituzione della fattura n. ' + f.numero + ' del ' + _fmtD(f.data) + ncTxt;
+
+    // 2) PRIMA la vecchia: se il database non accetta lo stato 'annullata' ci si ferma qui
+    var upV = await sb.from('fatture_emesse').update({
+      match_status: 'annullata', importo_totale: 0, imponibile_totale: 0, iva_totale: 0,
+      note: notaVecchia, nota_credito_numero: ncNum || null, nota_credito_data: ncData || null
+    }).eq('id', f.id).select('id');
+    if (upV.error || !upV.data || !upV.data.length) {
+      var m = upV.error ? upV.error.message : 'nessuna riga aggiornata';
+      fine((/match_status/i.test(m) ? 'Il database non accetta ancora lo stato ANNULLATA: va lanciata la SQL del 01/12/2026. ' : 'Errore sulla fattura da stornare. ') + 'Non è stato modificato nulla.<br><span style="font-size:11px">' + _esc(m) + '</span>');
+      return;
+    }
+
+    // 3) la fattura nuova
+    var testa = usaAnag ? S.intNuova : {
+      cessionario_denominazione: f.cessionario_denominazione, cessionario_piva: f.cessionario_piva, cessionario_codfiscale: f.cessionario_codfiscale,
+      cessionario_indirizzo: f.cessionario_indirizzo, cessionario_cap: f.cessionario_cap, cessionario_comune: f.cessionario_comune, cessionario_provincia: f.cessionario_provincia
+    };
+    var rec = {
+      numero: numero, data: data, tipo_documento: f.tipo_documento, divisa: f.divisa || 'EUR',   // anno = colonna generata, non si scrive
+      cedente_piva: f.cedente_piva, cedente_denominazione: f.cedente_denominazione,
+      cessionario_denominazione: testa.cessionario_denominazione || f.cessionario_denominazione,
+      cessionario_piva: testa.cessionario_piva || null, cessionario_codfiscale: testa.cessionario_codfiscale || null,
+      cessionario_indirizzo: testa.cessionario_indirizzo || null, cessionario_cap: testa.cessionario_cap || null,
+      cessionario_comune: testa.cessionario_comune || null, cessionario_provincia: testa.cessionario_provincia || null,
+      cessionario_nazione: f.cessionario_nazione || 'IT',
+      importo_totale: C.totale, imponibile_totale: C.imponibile, iva_totale: C.iva,
+      cliente_id: f.cliente_id || null,
+      match_status: f.match_status, match_score: f.match_score, match_details: f.match_details || null,
+      note: notaNuova, sostituisce_id: f.id
+    };
+    var ins = await sb.from('fatture_emesse').insert(rec).select('id').single();
+    if (ins.error || !ins.data) {
+      await _fattSrIndietro(S, null);
+      fine('Errore creazione fattura nuova: ' + _esc(ins.error ? ins.error.message : '') + '. È stato rimesso tutto com\'era.');
+      return;
+    }
+    var nuovaId = ins.data.id;
+
+    // 4) righe, incassi, rate e consegne passano sulla nuova
+    var passi = [
+      ['righe',    function(){ return sb.from('fatture_righe').update({ fattura_id: nuovaId }).eq('fattura_id', f.id); }],
+      ['incassi',  function(){ return sb.from('foglio_giornale_riconciliazioni').update({ fattura_emessa_id: nuovaId }).eq('fattura_emessa_id', f.id); }],
+      ['rate',     function(){ return sb.from('fatture_pagamenti').update({ fattura_id: nuovaId }).eq('fattura_id', f.id); }],
+      ['consegne', function(){ return sb.from('ordini').update({ fattura_id: nuovaId }).eq('fattura_id', f.id); }]
+    ];
+    for (var i = 0; i < passi.length; i++) {
+      var rp = await passi[i][1]();
+      if (rp.error) {
+        await _fattSrIndietro(S, nuovaId);
+        fine('Errore nello spostamento di ' + passi[i][0] + ': ' + _esc(rp.error.message) + '. È stato rimesso tutto com\'era.');
+        return;
+      }
+    }
+
+    // 5) importi delle righe dagli ordini
+    var avvisi = [];
+    for (var k = 0; k < C.righe.length; k++) {
+      var x = C.righe[k];
+      if (!x.cambia) continue;
+      var ur = await sb.from('fatture_righe').update({ quantita: x.quantita, prezzo_unitario: x.prezzo_unitario, prezzo_totale: x.prezzo_totale, aliquota_iva: x.aliquota_iva }).eq('id', x.id);
+      if (ur.error) avvisi.push('una riga non è stata aggiornata (' + ur.error.message + ')');
+    }
+
+    // 6) i totali della nuova si rileggono dalle righe vere, cosi' combaciano sempre
+    var rf = await _pfFetchAllPages(function(){ return sb.from('fatture_righe').select('prezzo_totale,aliquota_iva').eq('fattura_id', nuovaId); });
+    var imp = 0, iva = 0;
+    (rf || []).forEach(function(r){ var pt = Number(r.prezzo_totale || 0); imp += pt; iva += pt * Number(r.aliquota_iva || 0) / 100; });
+    imp = _fattSrR2(imp); iva = _fattSrR2(iva);
+    var tot = _fattSrR2(imp + iva);
+    if ((rf || []).length) {
+      var ut = await sb.from('fatture_emesse').update({ imponibile_totale: imp, iva_totale: iva, importo_totale: tot }).eq('id', nuovaId);
+      if (ut.error) avvisi.push('totali della fattura nuova non aggiornati (' + ut.error.message + ')');
+    } else {
+      tot = C.totale;
+    }
+
+    // 7) rate: se il totale e' cambiato si riproporzionano
+    var vecchioTot = _fattSrR2(f.importo_totale);
+    if (S.rate.length && Math.abs(tot - vecchioTot) >= 0.005) {
+      for (var j = 0; j < S.rate.length; j++) {
+        var nuovoImp = S.rate.length === 1 ? tot : (vecchioTot > 0 ? _fattSrR2(Number(S.rate[j].importo || 0) * tot / vecchioTot) : Number(S.rate[j].importo || 0));
+        var up = await sb.from('fatture_pagamenti').update({ importo: nuovoImp }).eq('id', S.rate[j].id);
+        if (up.error) avvisi.push('una rata non è stata aggiornata (' + up.error.message + ')');
+      }
+    }
+
+    // 8) rimando dalla vecchia alla nuova
+    var ul = await sb.from('fatture_emesse').update({ sostituita_da_id: nuovaId }).eq('id', f.id);
+    if (ul.error) avvisi.push('rimando alla fattura nuova non scritto (' + ul.error.message + ')');
+
+    if (typeof _auditLog === 'function') {
+      _auditLog('storna_riemetti_fattura', 'fatture_emesse',
+        'Stornata ' + f.numero + '/' + (f.anno || '?') + ' del ' + f.data + ' (' + _fmtE(vecchioTot) + ')' + ncTxt +
+        ' → riemessa ' + numero + '/' + anno + ' del ' + data + ' (' + _fmtE(tot) + ') | ' + S.ordini.length + ' consegne | ' + (f.cessionario_denominazione || '') +
+        (usaAnag ? ' | intestazione da anagrafica' : ''));
+    }
+
+    S.inCorso = false;
+    _fattSr = null;
+    chiudiModal();
+    toast(avvisi.length
+      ? '⚠ Fattura ' + numero + ' riemessa, ma: ' + avvisi.join('; ')
+      : '✓ Fattura ' + f.numero + ' annullata · riemessa come ' + numero + ' del ' + _fmtD(data));
+    if (typeof caricaFatture === 'function') await caricaFatture();
+    apriDettaglioFattura(nuovaId);
+  } catch (e) {
+    console.error('[storna e riemetti]', e);
+    fine('Errore imprevisto: ' + _esc((e && e.message) || e) + '. Controlla la fattura in elenco prima di riprovare.');
+  }
+}
+
+// Nota di credito aggiunta (o corretta) in un secondo momento sulla fattura annullata
+async function apriNotaCreditoFattura(id){
+  var fx = await sb.from('fatture_emesse').select('id,numero,anno,data,cessionario_denominazione,nota_credito_numero,nota_credito_data').eq('id', id).single();
+  if (fx.error || !fx.data) { toast('Fattura non trovata' + (fx.error ? ': ' + fx.error.message : '')); return; }
+  var f = fx.data;
+  var inp = 'width:100%;padding:9px;margin-top:4px;border:0.5px solid var(--border);border-radius:6px;font-size:14px;box-sizing:border-box';
+  var lbl = 'font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px';
+  apriModal('<div style="font-size:13px;max-width:440px">'
+    + '<h2 style="margin:0 0 4px 0;color:#26215C">Nota di credito</h2>'
+    + '<div style="font-size:11.5px;color:var(--text-muted);margin-bottom:14px">Fattura annullata ' + _esc(f.numero) + '/' + (f.anno || '?') + ' del ' + _fmtD(f.data) + ' · ' + _esc(f.cessionario_denominazione || '—') + '</div>'
+    + '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">'
+    +   '<div><label style="' + lbl + '">N° nota di credito</label><input id="nc-numero" type="text" autocomplete="off" value="' + _esc(f.nota_credito_numero || '') + '" style="' + inp + ';font-family:var(--font-mono)"></div>'
+    +   '<div><label style="' + lbl + '">Data</label><input id="nc-data" type="date" value="' + (f.nota_credito_data || '') + '" style="' + inp + '"></div>'
+    + '</div>'
+    + '<div style="margin-top:16px;display:flex;justify-content:flex-end;gap:8px">'
+    + '<button onclick="apriDettaglioFattura(\'' + f.id + '\')" style="padding:9px 16px;border:0.5px solid var(--border);border-radius:6px;background:var(--bg);cursor:pointer;font-size:12px">Annulla</button>'
+    + '<button class="btn-primary" onclick="salvaNotaCreditoFattura(\'' + f.id + '\')" style="font-size:12px">Salva</button>'
+    + '</div></div>');
+}
+
+async function salvaNotaCreditoFattura(id){
+  var eN = document.getElementById('nc-numero'), eD = document.getElementById('nc-data');
+  if (!eN || !eD) return;
+  var num = String(eN.value || '').trim(), dt = String(eD.value || '').trim();
+  if (dt && !/^\d{4}-\d{2}-\d{2}$/.test(dt)) { toast('Data non valida'); return; }
+  var up = await sb.from('fatture_emesse').update({ nota_credito_numero: num || null, nota_credito_data: dt || null }).eq('id', id);
+  if (up.error) { toast('Errore: ' + up.error.message); return; }
+  if (typeof _auditLog === 'function') _auditLog('nota_credito_fattura', 'fatture_emesse', 'Fattura ' + id + ' | nota di credito ' + (num || '—') + (dt ? ' del ' + dt : ''));
+  toast('✓ Nota di credito registrata');
+  apriDettaglioFattura(id);
 }
 
 // ═════════════════════════════════════════════════════════════
