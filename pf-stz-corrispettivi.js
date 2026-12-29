@@ -1,3 +1,8 @@
+// VERSIONE 29/12/2026 a - Testata riepilogativa (venduto, carte, contanti con percentuali;
+//   controllo versamenti: da versare, versato, resta, giorni non versati recenti e vecchi).
+//   Periodo libero: anno intero, mese, oppure date Da/A. Tabella giorni raggruppata per mese
+//   quando il periodo ne copre più di uno. Corretto il caricamento dei giorni nella modifica
+//   di un versamento (leggeva una tabella che non esiste).
 // VERSIONE 08/06/2026 a - Fix versamenti a cavallo mese: filtro per giorni coperti (competenza)
 // ═══════════════════════════════════════════════════════════════════
 // PhoenixFuel — Corrispettivi & Versamenti bancari (vista mensile)
@@ -6,123 +11,347 @@
 // ═══════════════════════════════════════════════════════════════════
 
 var _corrData = null;
+var CORR_GG_TOLLERANZA = 5; // giorni entro cui è normale che un incasso non sia ancora versato
+var _CORR_MESI = ['', 'Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
+
+// ── Date: tutto in ISO AAAA-MM-GG, calcoli in UTC per non slittare di un giorno ──
+function _corrOggi() {
+  var d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function _corrPiuGiorni(iso, n) {
+  var p = String(iso).split('-');
+  var d = new Date(Date.UTC(parseInt(p[0], 10), parseInt(p[1], 10) - 1, parseInt(p[2], 10)));
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().split('T')[0];
+}
+function _corrFmtData(iso, conAnno) {
+  var p = String(iso).split('-');
+  return p[2] + '/' + p[1] + (conAnno ? '/' + p[0] : '');
+}
+function _corrGiornoIso(g) {
+  return String(g).substring(0, 10);
+}
+function _corrR2(v) {
+  return Math.round(Number(v || 0) * 100) / 100;
+}
+
+// ── Periodo scelto a schermo ──
+// Date Da/A (anche una sola) vincono su anno e mese. Senza niente: anno in corso.
+function _corrPeriodo() {
+  var val = function(id) { var el = document.getElementById(id); return el ? (el.value || '') : ''; };
+  var oggi = _corrOggi();
+  var anno = val('corr-anno') || oggi.substring(0, 4);
+  var mese = val('corr-mese');
+  var da = val('corr-da'), a = val('corr-a');
+  var daISO, aISO, label;
+  if (da || a) {
+    if (da && a && da > a) { var t = da; da = a; a = t; }
+    daISO = da || (a.substring(0, 4) + '-01-01'); // solo "A": dall'inizio di quell'anno
+    aISO = a || oggi;                             // solo "Da": fino a oggi
+    if (aISO < daISO) aISO = daISO;
+    label = _corrFmtData(daISO, true) + ' — ' + _corrFmtData(aISO, true);
+  } else if (mese) {
+    var ultimo = new Date(Number(anno), Number(mese), 0).getDate();
+    daISO = anno + '-' + mese + '-01';
+    aISO = anno + '-' + mese + '-' + String(ultimo).padStart(2, '0');
+    label = _CORR_MESI[Number(mese)] + ' ' + anno;
+  } else {
+    daISO = anno + '-01-01';
+    aISO = anno + '-12-31';
+    label = 'Anno ' + anno;
+  }
+  return { da: daISO, a: aISO, label: label, anno: anno, mese: mese };
+}
+
+// Chiamata dai filtri: 'mese' = anno o mese, 'date' = Da o A. Vince l'ultimo toccato.
+function corrCambiaPeriodo(origine) {
+  var elAnno = document.getElementById('corr-anno'), elMese = document.getElementById('corr-mese');
+  var elDa = document.getElementById('corr-da'), elA = document.getElementById('corr-a');
+  if (origine === 'date') {
+    if ((elDa && elDa.value) || (elA && elA.value)) { if (elMese) elMese.value = ''; }
+  } else {
+    if (elDa) elDa.value = '';
+    if (elA) elA.value = '';
+  }
+  caricaCorrispettivi();
+}
+
+function corrAnnoInCorso() {
+  var elAnno = document.getElementById('corr-anno');
+  if (elAnno) elAnno.value = _corrOggi().substring(0, 4);
+  ['corr-mese', 'corr-da', 'corr-a'].forEach(function(id) { var el = document.getElementById(id); if (el) el.value = ''; });
+  caricaCorrispettivi();
+}
+
+// ── Una riga per giorno: stessi calcoli di sempre ──
+function _corrRigaGiorno(dataISO, c, totSpese) {
+  var venduto = c ? Number(c.totale_vendite || 0) : 0;
+  var bancomat = c ? Number(c.bancomat || 0) : 0;
+  var nexi = c ? Number(c.carte_nexi || 0) : 0;
+  var aziendali = c ? Number(c.carte_aziendali || 0) : 0;
+  var totCarte = bancomat + nexi + aziendali;
+  var contanti = Math.max(0, venduto - totCarte);
+
+  var crediti = c ? Number(c.crediti_emessi || 0) : 0;
+  var rimborsi = c ? Number(c.rimborsi_effettuati || 0) : 0;
+  var rimborsiPrec = c ? Number(c.rimborsi_giorni_prec || 0) : 0;
+  var saldoCrediti = crediti - rimborsi - rimborsiPrec;
+
+  // Contanti contati (buste = dal conteggio banconote)
+  var contatiContanti = 0;
+  if (c) {
+    [100, 50, 20, 10, 5, 2, 1].forEach(function(t) {
+      contatiContanti += (Number(c['banconote_' + t] || 0)) * t;
+    });
+    contatiContanti += Number(c.monete_varie || 0);
+  }
+
+  // Da versare = contanti attesi + crediti netti - spese
+  var daVersare = Math.round((contanti + saldoCrediti - totSpese) * 100) / 100;
+  // Differenza busta = contati - da versare
+  var diffBusta = contatiContanti > 0 ? Math.round((contatiContanti - daVersare) * 100) / 100 : 0;
+
+  return {
+    data: dataISO,
+    giorno: Number(dataISO.substring(8, 10)),
+    venduto: venduto, bancomat: bancomat, nexi: nexi, aziendali: aziendali,
+    totCarte: totCarte, contanti: contanti, contatiContanti: contatiContanti,
+    spese: totSpese, crediti: crediti, rimborsi: rimborsi + rimborsiPrec,
+    saldoCrediti: saldoCrediti, daVersare: daVersare, diffBusta: diffBusta,
+    eccessoCarte: Math.max(0, totCarte - venduto),
+    versamento: null, quotaVersata: 0, hasCassa: !!c
+  };
+}
+
+// ── Carica i giorni di un intervallo con i loro versamenti ──
+// I versamenti si prendono per COMPETENZA (giorni coperti), non per data di
+// versamento. Un versamento vale per i giorni spuntati: il suo importo si
+// divide fra quei giorni in proporzione al dovuto di ciascuno, così un
+// versamento a cavallo di due periodi pesa su ognuno per la sua parte.
+async function _corrCaricaGiorni(daISO, aISO) {
+  var leggi = async function(costruisci) {
+    if (typeof _pfFetchAllPages === 'function') return (await _pfFetchAllPages(costruisci)) || [];
+    var res = await costruisci();
+    if (res.error) throw new Error(res.error.message);
+    return res.data || [];
+  };
+
+  var versTutti = await leggi(function() {
+    return sb.from('versamenti_banca').select('*')
+      .gte('data_versamento', _corrPiuGiorni(daISO, -31)).lte('data_versamento', _corrPiuGiorni(aISO, 92))
+      .order('data_versamento').order('id');
+  });
+  var versamenti = versTutti.filter(function(v) {
+    return (v.giorni_coperti || []).some(function(g) { var gs = _corrGiornoIso(g); return gs >= daISO && gs <= aISO; });
+  });
+
+  // Intervallo da leggere: il periodo più i giorni coperti che cadono fuori
+  var minD = daISO, maxD = aISO;
+  versamenti.forEach(function(v) {
+    (v.giorni_coperti || []).forEach(function(g) {
+      var gs = _corrGiornoIso(g);
+      if (gs < minD) minD = gs;
+      if (gs > maxD) maxD = gs;
+    });
+  });
+
+  var ris = await Promise.all([
+    leggi(function() { return sb.from('stazione_cassa').select('*').gte('data', minD).lte('data', maxD).order('data'); }),
+    leggi(function() { return sb.from('stazione_spese_contanti').select('*').gte('data', minD).lte('data', maxD).order('data').order('id'); })
+  ]);
+  var cassaMap = {};
+  ris[0].forEach(function(c) { cassaMap[_corrGiornoIso(c.data)] = c; });
+  var spesePerGiorno = {};
+  ris[1].forEach(function(s) { var k = _corrGiornoIso(s.data); spesePerGiorno[k] = (spesePerGiorno[k] || 0) + Number(s.importo || 0); });
+
+  var riga = function(d) { return _corrRigaGiorno(d, cassaMap[d] || null, spesePerGiorno[d] || 0); };
+
+  // giorno → versamento, e quota di versato per giorno
+  var giornoToVers = {}, quota = {};
+  versamenti.forEach(function(v) {
+    var giorni = (v.giorni_coperti || []).map(_corrGiornoIso);
+    giorni.forEach(function(g) { giornoToVers[g] = v; });
+    var pesi = giorni.map(function(g) { return Math.max(0, riga(g).daVersare); });
+    var somma = pesi.reduce(function(s, x) { return s + x; }, 0);
+    var importo = Number(v.importo_versato || 0);
+    giorni.forEach(function(g, i) {
+      var parte = somma > 0 ? importo * pesi[i] / somma : (giorni.length ? importo / giorni.length : 0);
+      quota[g] = (quota[g] || 0) + parte;
+    });
+  });
+
+  // Righe del periodo, senza i giorni futuri
+  var oggi = _corrOggi();
+  var fine = aISO > oggi ? oggi : aISO;
+  var righe = [];
+  for (var d = daISO; d <= fine; d = _corrPiuGiorni(d, 1)) {
+    var r = riga(d);
+    r.versamento = giornoToVers[d] || null;
+    r.quotaVersata = quota[d] || 0;
+    righe.push(r);
+  }
+  return { righe: righe, versamenti: versamenti };
+}
+
+// ── Riepilogo del periodo (funzione pura: solo conti) ──
+function _corrCalcolaRiepilogo(righe, oggi, ggTolleranza) {
+  var s = { giorniCassa: 0, venduto: 0, nexi: 0, bancomat: 0, aziendali: 0, carte: 0, contanti: 0,
+            crediti: 0, rimborsi: 0, spese: 0, daVersare: 0, versato: 0, eccessoCarte: 0, giorniEccesso: 0,
+            recenti: 0, vecchi: 0, giorniRecenti: [], giorniVecchi: [], dovutoCoperti: 0, versatoCoperti: 0 };
+  var soglia = _corrPiuGiorni(oggi, -ggTolleranza);
+  (righe || []).forEach(function(r) {
+    if (r.hasCassa) s.giorniCassa++;
+    s.venduto += r.venduto; s.nexi += r.nexi; s.bancomat += r.bancomat; s.aziendali += r.aziendali;
+    s.carte += r.totCarte; s.contanti += r.contanti;
+    s.crediti += r.crediti; s.rimborsi += r.rimborsi; s.spese += r.spese;
+    s.daVersare += r.daVersare; s.versato += r.quotaVersata;
+    if (r.eccessoCarte > 0.005) { s.eccessoCarte += r.eccessoCarte; s.giorniEccesso++; }
+    if (r.versamento) {
+      s.dovutoCoperti += r.daVersare; s.versatoCoperti += r.quotaVersata;
+    } else if (Math.abs(r.daVersare) >= 0.005) {
+      var voce = { data: r.data, importo: r.daVersare, senzaCassa: !r.hasCassa };
+      if (r.data >= soglia) { s.recenti += r.daVersare; s.giorniRecenti.push(voce); }
+      else { s.vecchi += r.daVersare; s.giorniVecchi.push(voce); }
+    }
+  });
+  ['venduto', 'nexi', 'bancomat', 'aziendali', 'carte', 'contanti', 'crediti', 'rimborsi', 'spese', 'daVersare', 'versato', 'eccessoCarte', 'recenti', 'vecchi', 'dovutoCoperti', 'versatoCoperti']
+    .forEach(function(k) { s[k] = _corrR2(s[k]); });
+  s.resta = _corrR2(s.daVersare - s.versato);
+  // differenza sui giorni già versati: dovuto di quei giorni meno quanto versato
+  s.diffVersati = _corrR2(s.resta - s.recenti - s.vecchi);
+  var base = s.carte + s.contanti;
+  s.pctCarte = base > 0 ? Math.round(s.carte / base * 1000) / 10 : 0;
+  s.pctContanti = base > 0 ? Math.round((100 - s.pctCarte) * 10) / 10 : 0;
+  return s;
+}
+
+function _corrEuro(v) {
+  return '€ ' + _fmtC(_corrR2(v));
+}
+
+// ── Testata riepilogativa ──
+function _corrRenderRiepilogo() {
+  var el = document.getElementById('corr-riepilogo');
+  if (!el || !_corrData) return;
+  var s = _corrData.riepilogo, mono = 'font-family:var(--font-mono)';
+  var h = '<div class="card" style="margin-bottom:16px">';
+  h += '<div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span>📊 Riepilogo vendite e versamenti</span>'
+    + '<span style="font-size:12px;font-weight:400;color:var(--text-muted)">Periodo: <strong style="color:var(--text)">' + esc(_corrData.label) + '</strong> · ' + s.giorniCassa + ' giorni con cassa</span></div>';
+
+  if (!s.giorniCassa && !s.versato) {
+    h += '<div class="loading">Nessun registro cassa nel periodo selezionato</div></div>';
+    el.innerHTML = h;
+    return;
+  }
+
+  // Venduto / carte / contanti
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px">';
+  h += '<div style="background:var(--bg);border:0.5px solid var(--border);border-radius:10px;padding:14px 16px">'
+    + '<div style="font-size:11px;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px"><span style="font-size:22px;vertical-align:middle;margin-right:6px">⛽</span>Venduto</div>'
+    + '<div style="' + mono + ';font-size:22px;font-weight:700;margin-top:6px">' + _corrEuro(s.venduto) + '</div></div>';
+  h += '<div style="background:#E6F1FB;border:0.5px solid #85B7EB;border-radius:10px;padding:14px 16px">'
+    + '<div style="font-size:11px;color:#0C447C;text-transform:uppercase;letter-spacing:0.4px"><span style="font-size:22px;vertical-align:middle;margin-right:6px">💳</span>Carte</div>'
+    + '<div style="' + mono + ';font-size:22px;font-weight:700;margin-top:6px;color:#0C447C">' + _corrEuro(s.carte) + ' <span style="font-size:15px">' + String(s.pctCarte).replace('.', ',') + '%</span></div>'
+    + '<div style="font-size:11px;color:#0C447C;margin-top:4px">Nexi ' + _fmtC(s.nexi) + ' · PagoBancomat ' + _fmtC(s.bancomat) + ' · Aziendali ' + _fmtC(s.aziendali) + '</div></div>';
+  h += '<div style="background:#EAF3DE;border:0.5px solid #97C459;border-radius:10px;padding:14px 16px">'
+    + '<div style="font-size:11px;color:#27500A;text-transform:uppercase;letter-spacing:0.4px"><span style="font-size:22px;vertical-align:middle;margin-right:6px">💶</span>Contanti</div>'
+    + '<div style="' + mono + ';font-size:22px;font-weight:700;margin-top:6px;color:#27500A">' + _corrEuro(s.contanti) + ' <span style="font-size:15px">' + String(s.pctContanti).replace('.', ',') + '%</span></div>'
+    + '<div style="font-size:11px;color:#27500A;margin-top:4px">venduto meno carte</div></div>';
+  h += '</div>';
+  h += '<div title="Carte ' + s.pctCarte + '% · Contanti ' + s.pctContanti + '%" style="display:flex;height:12px;border-radius:6px;overflow:hidden;margin-top:10px;background:var(--border)">'
+    + '<div style="width:' + s.pctCarte + '%;background:#378ADD"></div><div style="width:' + s.pctContanti + '%;background:#639922"></div></div>';
+  if (s.giorniEccesso > 0) {
+    h += '<div style="margin-top:8px;font-size:11.5px;color:#854F0B;background:#FAEEDA;border-radius:6px;padding:6px 10px">In ' + s.giorniEccesso + ' giorni le carte superano il venduto, per ' + _corrEuro(s.eccessoCarte) + ' in tutto: in quei giorni i contanti contano zero. Le percentuali sono calcolate su carte più contanti.</div>';
+  }
+
+  // Controllo versamenti
+  var riga = function(et, val, stile) {
+    return '<tr><td style="padding:6px 0;border-bottom:0.5px solid var(--border);font-size:13px' + (stile || '') + '">' + et + '</td><td style="padding:6px 0;border-bottom:0.5px solid var(--border);text-align:right;' + mono + ';font-size:13px' + (stile || '') + '">' + val + '</td></tr>';
+  };
+  h += '<div style="font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px;margin:18px 0 6px"><span style="font-size:18px;vertical-align:middle;margin-right:6px">🏦</span>Controllo versamenti contanti</div>';
+  h += '<table style="width:100%;border-collapse:collapse">';
+  h += riga('Contanti incassati', _fmtC(s.contanti));
+  h += riga('+ Crediti emessi', '+ ' + _fmtC(s.crediti));
+  h += riga('− Rimborsi (del giorno e di giorni precedenti)', '− ' + _fmtC(s.rimborsi), s.rimborsi > 0 ? ';color:#A32D2D' : '');
+  h += riga('− Spese pagate in contanti', '− ' + _fmtC(s.spese), s.spese > 0 ? ';color:#A32D2D' : '');
+  h += riga('= Da versare in banca', _fmtC(s.daVersare), ';font-weight:700');
+  h += riga('Versato in banca (versamenti registrati con le spunte)', _fmtC(s.versato));
+  h += '</table>';
+
+  var rosso = s.resta > 0.005, pari = Math.abs(s.resta) <= 0.005;
+  var bg = pari ? '#EAF3DE' : rosso ? '#FCEBEB' : '#E6F1FB', col = pari ? '#27500A' : rosso ? '#A32D2D' : '#0C447C';
+  var titolo = pari ? 'Tutto versato' : rosso ? 'Resta da versare in banca' : 'Versato in più del dovuto';
+  h += '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:' + bg + ';border-radius:10px;padding:12px 16px;margin-top:10px">'
+    + '<span style="font-size:15px;font-weight:700;color:' + col + '">' + titolo + '</span>'
+    + '<span style="' + mono + ';font-size:22px;font-weight:700;color:' + col + '">' + _corrEuro(Math.abs(s.resta)) + '</span></div>';
+
+  // Da cosa è fatto il saldo
+  var elenco = function(voci) {
+    if (!voci.length) return '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">nessun giorno</div>';
+    var mostrati = voci.slice(0, 12).map(function(v) {
+      return _corrFmtData(v.data, voci.length > 0 && v.data.substring(0, 4) !== _corrData.da.substring(0, 4)) + ' ' + _corrEuro(v.importo) + (v.senzaCassa ? ' (senza cassa)' : '');
+    }).join(' · ');
+    return '<div style="font-size:11px;color:var(--text-muted);margin-top:4px;line-height:1.5">' + mostrati + (voci.length > 12 ? ' · e altri ' + (voci.length - 12) + ' giorni' : '') + '</div>';
+  };
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px">';
+  h += '<div style="border:0.5px solid var(--border);border-radius:10px;padding:12px 14px"><div style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Giorni recenti non versati (ultimi ' + CORR_GG_TOLLERANZA + ')</div>'
+    + '<div style="' + mono + ';font-size:17px;font-weight:700;margin-top:4px">' + _corrEuro(s.recenti) + '</div><div style="font-size:11px;color:var(--text-muted)">' + s.giorniRecenti.length + ' giorni · versamento ancora da fare, normale</div>' + elenco(s.giorniRecenti) + '</div>';
+  var haVecchi = s.giorniVecchi.length > 0;
+  h += '<div style="border:' + (haVecchi ? '1.5px solid #E24B4A' : '0.5px solid var(--border)') + ';border-radius:10px;padding:12px 14px"><div style="font-size:11px;text-transform:uppercase;color:' + (haVecchi ? '#A32D2D' : 'var(--text-muted)') + '">Giorni più vecchi non versati</div>'
+    + '<div style="' + mono + ';font-size:17px;font-weight:700;margin-top:4px;color:' + (haVecchi ? '#A32D2D' : 'var(--text)') + '">' + _corrEuro(s.vecchi) + '</div><div style="font-size:11px;color:var(--text-muted)">' + s.giorniVecchi.length + ' giorni' + (haVecchi ? ' · da controllare' : '') + '</div>' + elenco(s.giorniVecchi) + '</div>';
+  var haDiff = Math.abs(s.diffVersati) > 0.005;
+  h += '<div style="border:' + (haDiff ? '1.5px solid #BA7517' : '0.5px solid var(--border)') + ';border-radius:10px;padding:12px 14px"><div style="font-size:11px;text-transform:uppercase;color:' + (haDiff ? '#854F0B' : 'var(--text-muted)') + '">Differenza sui giorni già versati</div>'
+    + '<div style="' + mono + ';font-size:17px;font-weight:700;margin-top:4px;color:' + (haDiff ? '#854F0B' : 'var(--text)') + '">' + (s.diffVersati > 0.005 ? '' : s.diffVersati < -0.005 ? '− ' : '') + _corrEuro(Math.abs(s.diffVersati)) + '</div>'
+    + '<div style="font-size:11px;color:var(--text-muted)">dovuto ' + _fmtC(s.dovutoCoperti) + ' · versato ' + _fmtC(s.versatoCoperti) + (s.diffVersati > 0.005 ? ' · versato meno del dovuto' : s.diffVersati < -0.005 ? ' · versato più del dovuto' : '') + '</div></div>';
+  h += '</div></div>';
+  el.innerHTML = h;
+}
+
+var _corrGiro = 0;
 
 async function caricaCorrispettivi() {
   var el = document.getElementById('corr-tabella');
   if (!el) return;
-  el.innerHTML = '<tr><td colspan="14" class="loading" style="padding:16px">Caricamento...</td></tr>';
 
   var selAnno = document.getElementById('corr-anno');
-  var selMese = document.getElementById('corr-mese');
   if (selAnno && !selAnno.options.length) {
     var ac = new Date().getFullYear();
-    for (var a = ac; a >= ac - 2; a--) selAnno.innerHTML += '<option value="' + a + '">' + a + '</option>';
-  }
-  if (selMese && !selMese.value) selMese.value = String(new Date().getMonth() + 1).padStart(2, '0');
-
-  var anno = selAnno ? selAnno.value : String(new Date().getFullYear());
-  var mese = selMese ? selMese.value : String(new Date().getMonth() + 1).padStart(2, '0');
-  var daISO = anno + '-' + mese + '-01';
-  var ultimoGiorno = new Date(Number(anno), Number(mese), 0).getDate();
-  var aISO = anno + '-' + mese + '-' + String(ultimoGiorno).padStart(2, '0');
-
-  // FIX 08/06/2026: i versamenti si filtrano per COMPETENZA (giorni coperti), non
-  // per data_versamento. Un versamento dei giorni di fine maggio può avere
-  // data_versamento a giugno (soldi portati in banca il mese dopo). Carico quindi
-  // una finestra ampia (da 31gg prima a 92gg dopo il mese) e filtro in JS sotto.
-  var daWin = new Date(daISO + 'T00:00:00'); daWin.setDate(daWin.getDate() - 31);
-  var daWinISO = daWin.toISOString().split('T')[0];
-  var aWin = new Date(aISO + 'T00:00:00'); aWin.setDate(aWin.getDate() + 92);
-  var aWinISO = aWin.toISOString().split('T')[0];
-
-  var [cassaRes, speseRes, versRes] = await Promise.all([
-    sb.from('stazione_cassa').select('*').gte('data', daISO).lte('data', aISO).order('data'),
-    sb.from('stazione_spese_contanti').select('*').gte('data', daISO).lte('data', aISO),
-    sb.from('versamenti_banca').select('*').gte('data_versamento', daWinISO).lte('data_versamento', aWinISO).order('data_versamento')
-  ]);
-
-  var cassa = cassaRes.data || [];
-  var spese = speseRes.data || [];
-  // FIX 08/06/2026: tieni solo i versamenti che coprono almeno un giorno del mese visualizzato
-  var versamenti = (versRes.data || []).filter(function(v) {
-    return (v.giorni_coperti || []).some(function(g) {
-      var gs = (typeof g === 'string') ? g.substring(0, 10) : String(g).substring(0, 10);
-      return gs >= daISO && gs <= aISO;
-    });
-  });
-
-  // Spese per giorno
-  var spesePerGiorno = {};
-  spese.forEach(function(s) {
-    spesePerGiorno[s.data] = (spesePerGiorno[s.data] || 0) + Number(s.importo || 0);
-  });
-
-  // Versamenti: mappa giorno → versamento (un giorno può appartenere a un solo versamento)
-  var giornoToVers = {};
-  versamenti.forEach(function(v) {
-    (v.giorni_coperti || []).forEach(function(g) {
-      giornoToVers[g] = v;
-    });
-  });
-
-  // Costruisci righe per ogni giorno del mese
-  var righe = [];
-  for (var d = 1; d <= ultimoGiorno; d++) {
-    var dataISO = anno + '-' + mese + '-' + String(d).padStart(2, '0');
-    var c = cassa.find(function(r) { return r.data === dataISO; });
-    var totSpese = spesePerGiorno[dataISO] || 0;
-    var vers = giornoToVers[dataISO] || null;
-
-    var venduto = c ? Number(c.totale_vendite || 0) : 0;
-    var bancomat = c ? Number(c.bancomat || 0) : 0;
-    var nexi = c ? Number(c.carte_nexi || 0) : 0;
-    var aziendali = c ? Number(c.carte_aziendali || 0) : 0;
-    var totCarte = bancomat + nexi + aziendali;
-    var contanti = Math.max(0, venduto - totCarte);
-
-    var crediti = c ? Number(c.crediti_emessi || 0) : 0;
-    var rimborsi = c ? Number(c.rimborsi_effettuati || 0) : 0;
-    var rimborsiPrec = c ? Number(c.rimborsi_giorni_prec || 0) : 0;
-    var saldoCrediti = crediti - rimborsi - rimborsiPrec;
-
-    // Contanti contati (buste = dal conteggio banconote)
-    var contatiContanti = 0;
-    if (c) {
-      [100, 50, 20, 10, 5, 2, 1].forEach(function(t) {
-        contatiContanti += (Number(c['banconote_' + t] || 0)) * t;
-      });
-      contatiContanti += Number(c.monete_varie || 0);
-    }
-
-    // Da versare = contanti attesi + crediti netti - spese
-    var daVersare = Math.round((contanti + saldoCrediti - totSpese) * 100) / 100;
-    // Differenza busta = contati - da versare
-    var diffBusta = contatiContanti > 0 ? Math.round((contatiContanti - daVersare) * 100) / 100 : 0;
-
-    righe.push({
-      data: dataISO,
-      giorno: d,
-      venduto: venduto,
-      bancomat: bancomat,
-      nexi: nexi,
-      aziendali: aziendali,
-      totCarte: totCarte,
-      contanti: contanti,
-      contatiContanti: contatiContanti,
-      spese: totSpese,
-      crediti: crediti,
-      rimborsi: rimborsi + rimborsiPrec,
-      saldoCrediti: saldoCrediti,
-      daVersare: daVersare,
-      diffBusta: diffBusta,
-      versamento: vers,
-      hasCassa: !!c
-    });
+    for (var a = ac; a >= ac - 4; a--) selAnno.innerHTML += '<option value="' + a + '">' + a + '</option>';
   }
 
-  _corrData = { righe: righe, versamenti: versamenti, anno: anno, mese: mese };
+  var p = _corrPeriodo();
+  var giro = ++_corrGiro;
+  el.innerHTML = '<tr><td colspan="14" class="loading" style="padding:16px">Caricamento...</td></tr>';
+  var dati;
+  try {
+    dati = await _corrCaricaGiorni(p.da, p.a);
+  } catch (e) {
+    if (giro !== _corrGiro) return;
+    el.innerHTML = '<tr><td colspan="14" style="padding:16px;color:#A32D2D">Errore nella lettura dei dati: ' + esc((e && e.message) ? e.message : String(e)) + '</td></tr>';
+    return;
+  }
+  if (giro !== _corrGiro) return;
+
+  _corrData = {
+    righe: dati.righe, versamenti: dati.versamenti,
+    anno: p.anno, mese: p.mese, da: p.da, a: p.a, label: p.label,
+    riepilogo: _corrCalcolaRiepilogo(dati.righe, _corrOggi(), CORR_GG_TOLLERANZA)
+  };
+  _corrRenderRiepilogo();
   _corrRender();
   _corrRenderStoricoVers();
+}
+
+// Apre o chiude i giorni di un mese nella tabella
+function corrApriMese(chiave) {
+  if (!_corrData) return;
+  _corrData.mesiAperti = _corrData.mesiAperti || {};
+  _corrData.mesiAperti[chiave] = !_corrData.mesiAperti[chiave];
+  var aperto = _corrData.mesiAperti[chiave];
+  document.querySelectorAll('#corr-tabella tr[data-corr-mese="' + chiave + '"]').forEach(function(tr) { tr.style.display = aperto ? '' : 'none'; });
+  var fr = document.getElementById('corr-freccia-' + chiave);
+  if (fr) fr.textContent = aperto ? '▼' : '▶';
 }
 
 function _corrRender() {
@@ -133,27 +362,59 @@ function _corrRender() {
 
   var html = '';
   var totVenduto = 0, totCarte = 0, totContanti = 0, totSpese = 0;
-  var totCrediti = 0, totRimborsi = 0, totDaVersare = 0, totVersato = 0, totContati = 0;
+  var totCrediti = 0, totRimborsi = 0, totDaVersare = 0, totContati = 0;
   var totDiff = 0;
   var versRenderati = {}; // per non ripetere righe versamento
 
-  // Patch v20260501f: pre-pass per identificare l'ULTIMO indice di riga
-  // per ogni versamento_id. La riga "↳ Versamento" verrà mostrata solo
-  // sotto l'ultimo giorno componente, non sopra il primo (era contro-
-  // intuitivo: il versamento del 24/04 con giorni 20-21-22 appariva
-  // prima del 21/04).
+  // La riga "↳ Versamento" va sotto l'ULTIMO giorno componente visibile
   var ultimoIdxPerVers = {};
   m.righe.forEach(function(r, idx) {
-    if (r.versamento && r.versamento.id) {
-      ultimoIdxPerVers[r.versamento.id] = idx;
-    }
+    if (r.versamento && r.versamento.id) ultimoIdxPerVers[r.versamento.id] = idx;
   });
 
+  // Più mesi: una riga per mese che si apre con un clic. Aperto solo l'ultimo.
+  var mesi = {};
+  m.righe.forEach(function(r) {
+    var k = r.data.substring(0, 7);
+    if (!mesi[k]) mesi[k] = { venduto: 0, carte: 0, contanti: 0, contati: 0, spese: 0, rimborsi: 0, crediti: 0, diff: 0, daVersare: 0, versato: 0, giorni: 0, scoperti: 0 };
+    var t = mesi[k];
+    t.venduto += r.venduto; t.carte += r.totCarte; t.contanti += r.contanti; t.contati += r.contatiContanti;
+    t.spese += r.spese; t.rimborsi += r.rimborsi; t.crediti += r.crediti; t.diff += r.diffBusta;
+    t.daVersare += r.daVersare; t.versato += r.quotaVersata;
+    if (r.hasCassa) t.giorni++;
+    if (r.hasCassa && !r.versamento) t.scoperti++;
+  });
+  var chiaviMesi = Object.keys(mesi).sort();
+  var aGruppi = chiaviMesi.length > 1;
+  if (aGruppi && !m.mesiAperti) { m.mesiAperti = {}; m.mesiAperti[chiaviMesi[chiaviMesi.length - 1]] = true; }
+  var meseCorrente = '';
+
   m.righe.forEach(function(r, i) {
+    var chiave = r.data.substring(0, 7);
+    if (aGruppi && chiave !== meseCorrente) {
+      meseCorrente = chiave;
+      var t = mesi[chiave], ap = !!m.mesiAperti[chiave];
+      var resto = _corrR2(t.daVersare - t.versato);
+      html += '<tr onclick="corrApriMese(\'' + chiave + '\')" style="background:#EEEDFE;cursor:pointer;font-weight:600;border-bottom:1px solid #AFA9EC">';
+      html += '<td style="padding:7px 4px;text-align:center"><span id="corr-freccia-' + chiave + '">' + (ap ? '▼' : '▶') + '</span></td>';
+      html += '<td style="padding:7px 6px;color:#26215C">' + _CORR_MESI[Number(chiave.substring(5, 7))] + ' ' + chiave.substring(0, 4) + '</td>';
+      html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono)">' + _fmtC(t.venduto) + '</td>';
+      html += '<td colspan="3" style="padding:7px 6px;text-align:right;font-family:var(--font-mono);color:#0C447C">carte ' + _fmtC(t.carte) + '</td>';
+      html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono)">' + _fmtC(t.contanti) + '</td>';
+      html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono)">' + (t.contati ? _fmtC(t.contati) : '—') + '</td>';
+      html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono);color:#E24B4A">' + (t.spese ? _fmtC(t.spese) : '—') + '</td>';
+      html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono);color:#E24B4A">' + (t.rimborsi ? _fmtC(t.rimborsi) : '—') + '</td>';
+      html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono)">' + (t.crediti ? _fmtC(t.crediti) : '—') + '</td>';
+      html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono)">' + (t.contati ? (t.diff >= 0 ? '+' : '') + _fmtC(t.diff) : '—') + '</td>';
+      html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono);color:#27500A">' + _fmtC(t.daVersare) + '</td>';
+      html += '<td style="padding:7px 6px;text-align:center;font-size:10px;color:' + (Math.abs(resto) < 0.01 ? '#27500A' : '#A32D2D') + '">' + (Math.abs(resto) < 0.01 ? 'versato' : 'resta ' + _fmtC(resto)) + '</td>';
+      html += '</tr>';
+    }
+    var attrMese = aGruppi ? ' data-corr-mese="' + chiave + '"' : '';
+    var nascosto = aGruppi && !m.mesiAperti[chiave] ? 'display:none;' : '';
+
     var bgRow = i % 2 === 1 ? 'background:var(--bg-card)' : '';
     var opac = r.hasCassa ? '' : 'opacity:0.3;';
-    var checked = document.getElementById('corr-chk-' + r.giorno);
-    var isChecked = checked ? checked.checked : false;
 
     // Accumula totali
     totVenduto += r.venduto;
@@ -166,13 +427,13 @@ function _corrRender() {
     totContati += r.contatiContanti;
     totDiff += r.diffBusta;
 
-    var dataFmt = String(r.giorno).padStart(2, '0') + '/' + m.mese;
+    var dataFmt = _corrFmtData(r.data, false);
 
-    html += '<tr style="border-bottom:0.5px solid var(--border);' + bgRow + opac + '">';
+    html += '<tr' + attrMese + ' style="' + nascosto + 'border-bottom:0.5px solid var(--border);' + bgRow + opac + '">';
     // Checkbox
     html += '<td style="padding:3px;text-align:center">';
     if (r.hasCassa && !r.versamento) {
-      html += '<input type="checkbox" id="corr-chk-' + r.giorno + '" data-giorno="' + r.data + '" data-importo="' + r.daVersare + '" onchange="_corrAggiornaSelezionati()" style="accent-color:#639922" />';
+      html += '<input type="checkbox" id="corr-chk-' + r.data + '" data-giorno="' + r.data + '" data-importo="' + r.daVersare + '" onchange="_corrAggiornaSelezionati()" style="accent-color:#639922" />';
     } else if (r.versamento) {
       html += '<span style="color:#639922;font-size:13px">✓</span>';
     }
@@ -208,19 +469,19 @@ function _corrRender() {
     }
     html += '</tr>';
 
-    // Riga versamento raggruppato (mostra dopo l'ULTIMO giorno componente — Patch v20260501f)
+    // Riga versamento raggruppato (dopo l'ULTIMO giorno componente)
     if (r.versamento && ultimoIdxPerVers[r.versamento.id] === i && !versRenderati[r.versamento.id]) {
       versRenderati[r.versamento.id] = true;
       var v = r.versamento;
       var giorniCop = (v.giorni_coperti || []).map(function(g) {
-        return new Date(g + 'T12:00:00').toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' });
+        return _corrFmtData(_corrGiornoIso(g), false);
       }).join(', ');
       var vDataFmt = new Date(v.data_versamento + 'T12:00:00').toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
-      html += '<tr style="background:#E6F1FB;border-bottom:2px solid #378ADD">';
+      html += '<tr' + attrMese + ' style="' + nascosto + 'background:#E6F1FB;border-bottom:2px solid #378ADD">';
       html += '<td colspan="2" style="padding:6px;font-weight:500;color:#0C447C;font-size:10px">↳ Versamento ' + vDataFmt + '</td>';
       html += '<td colspan="4" style="padding:6px;font-size:10px;color:#0C447C">' + esc(v.banca || '') + ' — ' + esc(v.note || '') + '</td>';
-      html += '<td colspan="4" style="padding:6px;font-size:10px;color:#0C447C">Giorni: ' + giorniCop + '</td>';
+      html += '<td colspan="5" style="padding:6px;font-size:10px;color:#0C447C">Giorni: ' + giorniCop + '</td>';
       html += '<td style="padding:6px"></td>';
       html += '<td style="padding:6px;text-align:right;font-family:var(--font-mono);font-weight:600;color:#0C447C">' + _fmtC(Number(v.importo_versato || 0)) + '</td>';
       html += '<td style="padding:6px;text-align:center">';
@@ -230,13 +491,16 @@ function _corrRender() {
       }
       html += '</td>';
       html += '</tr>';
-      totVersato += Number(v.importo_versato || 0);
     }
   });
 
-  // Riga totale mese
+  if (!m.righe.length) {
+    html += '<tr><td colspan="14" class="loading" style="padding:16px">Nessun giorno nel periodo selezionato</td></tr>';
+  }
+
+  // Riga totale periodo
   html += '<tr style="background:#EAF3DE;font-weight:500">';
-  html += '<td colspan="2" style="padding:8px 6px;color:#27500A">TOTALE MESE</td>';
+  html += '<td colspan="2" style="padding:8px 6px;color:#27500A">TOTALE ' + esc(String(m.label).toUpperCase()) + '</td>';
   html += '<td style="padding:8px 6px;text-align:right;font-family:var(--font-mono);color:#27500A">' + _fmtC(totVenduto) + '</td>';
   html += '<td style="padding:8px 6px;text-align:right;font-family:var(--font-mono);color:#27500A">' + _fmtC(totCarte) + '</td>';
   html += '<td colspan="2" style="padding:8px 6px"></td>';
@@ -252,15 +516,17 @@ function _corrRender() {
 
   el.innerHTML = html;
 
-  // Aggiorna card riassuntive
+  // Card riassuntive sotto la tabella: stessi numeri della testata
+  var s = m.riepilogo;
   var elCartePct = document.getElementById('corr-carte-pct');
   var elContPct = document.getElementById('corr-cont-pct');
   var elVersBanca = document.getElementById('corr-vers-banca');
-  var cartePct = totVenduto > 0 ? Math.round((totCarte / totVenduto) * 100) : 0;
-  if (elCartePct) elCartePct.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Carte (' + cartePct + '%)</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(totCarte) + '</div>';
-  if (elContPct) elContPct.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Contanti (' + (100 - cartePct) + '%)</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(totContanti) + '</div>';
-  var daVersareRest = totDaVersare - totVersato;
-  if (elVersBanca) elVersBanca.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Versati / Restanti</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(totVersato) + ' <span style="font-size:11px;color:' + (daVersareRest > 0 ? '#E24B4A' : '#639922') + '">/ ' + _fmtC(daVersareRest) + '</span></div>';
+  if (elCartePct) elCartePct.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Carte (' + String(s.pctCarte).replace('.', ',') + '%)</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(s.carte) + '</div>';
+  if (elContPct) elContPct.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Contanti (' + String(s.pctContanti).replace('.', ',') + '%)</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(s.contanti) + '</div>';
+  if (elVersBanca) elVersBanca.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Versati / Restanti</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(s.versato) + ' <span style="font-size:11px;color:' + (s.resta > 0.005 ? '#E24B4A' : '#639922') + '">/ ' + _fmtC(s.resta) + '</span></div>';
+
+  var pannello = document.getElementById('corr-registra-panel');
+  if (pannello) pannello.style.display = 'none';
 }
 
 // ── Checkbox: aggiorna pannello "Registra versamento" ──
@@ -363,6 +629,8 @@ async function _corrRegistraVersamento() {
 
   toast('Versamento registrato!' + (uploadedPath ? ' (ricevuta allegata)' : ''));
   document.getElementById('corr-registra-panel').style.display = 'none';
+  var _impEl = document.getElementById('corr-reg-importo');
+  if (_impEl) { delete _impEl.dataset.touched; _impEl.value = ''; }
   caricaCorrispettivi();
 }
 
@@ -373,7 +641,7 @@ function _corrStampaPDF() {
   var MESI = ['', 'Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
 
   var w = window.open('', '_blank');
-  var h = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Corrispettivi ' + MESI[Number(m.mese)] + ' ' + m.anno + '</title>';
+  var h = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Corrispettivi ' + esc(m.label) + '</title>';
   h += '<style>body{font-family:Arial,sans-serif;font-size:11px;margin:20px;color:#1a1a18}';
   h += 'table{width:100%;border-collapse:collapse;margin-top:12px}';
   h += 'th,td{padding:5px 6px;border:0.5px solid #ccc;font-size:10px}';
@@ -381,7 +649,7 @@ function _corrStampaPDF() {
   h += 'td.m{font-family:"Courier New",monospace;text-align:right}';
   h += '.tot{background:#EAF3DE;font-weight:bold;color:#27500A}';
   h += '@media print{body{margin:10px}}</style></head><body>';
-  h += '<div style="text-align:center;margin-bottom:16px"><strong style="font-size:14px">PHOENIX FUEL S.R.L.</strong><br>Stazione Oppido Mamertina<br><strong>Registro Corrispettivi — ' + MESI[Number(m.mese)] + ' ' + m.anno + '</strong></div>';
+  h += '<div style="text-align:center;margin-bottom:16px"><strong style="font-size:14px">PHOENIX FUEL S.R.L.</strong><br>Stazione Oppido Mamertina<br><strong>Registro Corrispettivi — ' + esc(m.label) + '</strong></div>';
 
   h += '<table><thead><tr><th>Data</th><th>Venduto €</th></tr></thead><tbody>';
 
@@ -393,7 +661,7 @@ function _corrStampaPDF() {
     h += '<tr><td>' + dataFmt + '</td><td class="m">' + _fmtC(r.venduto) + '</td></tr>';
   });
 
-  h += '<tr class="tot"><td>TOTALE MESE</td><td class="m" style="font-size:12px">' + _fmtC(totale) + '</td></tr>';
+  h += '<tr class="tot"><td>TOTALE ' + esc(String(m.label).toUpperCase()) + '</td><td class="m" style="font-size:12px">' + _fmtC(totale) + '</td></tr>';
   h += '</tbody></table>';
   h += '<div style="margin-top:24px;font-size:9px;color:#888">Generato il ' + new Date().toLocaleDateString('it-IT') + ' da PhoenixFuel</div>';
   h += '</body></html>';
@@ -492,16 +760,16 @@ async function _corrModificaVersamento(id) {
   var giorniCorrenti = (v.giorni_coperti || []).slice();
   window._modVersStato = { id: id, giorniSelezionati: giorniCorrenti, righeMese: [] };
 
-  // Recupero le righe del mese da _corrData se è del mese del versamento, altrimenti rifaccio il calcolo
+  // Giorni proposti: il mese del versamento, allargato ai giorni che copre
   var dataVersDate = new Date(v.data_versamento + 'T12:00:00');
   var annoV = dataVersDate.getFullYear();
   var meseV = dataVersDate.getMonth() + 1;
   var righeMese = [];
-  if (_corrData && Number(_corrData.anno) === annoV && Number(_corrData.mese) === meseV) {
-    righeMese = _corrData.righe || [];
-  } else {
-    // Caricamento ad-hoc del mese del versamento
-    righeMese = await _corrCaricaRigheMese(annoV, meseV);
+  try {
+    righeMese = await _corrCaricaRigheMese(annoV, meseV, giorniCorrenti);
+  } catch (e) {
+    toast('Errore nella lettura dei giorni: ' + ((e && e.message) ? e.message : e));
+    return;
   }
   window._modVersStato.righeMese = righeMese;
 
@@ -602,41 +870,19 @@ function _corrModVersAggiornaDiff() {
   }
 }
 
-// Caricamento ad-hoc righe mese se _corrData non è del mese corretto
-async function _corrCaricaRigheMese(anno, mese) {
-  var daISO = anno + '-' + String(mese).padStart(2, '0') + '-01';
-  var ultimoG = new Date(anno, mese, 0).getDate();
-  var aISO = anno + '-' + String(mese).padStart(2, '0') + '-' + String(ultimoG).padStart(2, '0');
-
-  var [cassaRes, versRes, speseRes, creditiRes] = await Promise.all([
-    sb.from('stazione_cassa_giornaliera').select('*').gte('data', daISO).lte('data', aISO).order('data'),
-    sb.from('versamenti_banca').select('*').gte('data_versamento', daISO).lte('data_versamento', aISO).order('data_versamento'),
-    sb.from('stazione_spese_contanti').select('*').gte('data', daISO).lte('data', aISO),
-    sb.from('stazione_crediti').select('*').gte('data', daISO).lte('data', aISO)
-  ]);
-  var cassaMap = {};
-  (cassaRes.data || []).forEach(function(c) { cassaMap[c.data] = c; });
-  var giornoVersamento = {};
-  (versRes.data || []).forEach(function(v) { (v.giorni_coperti || []).forEach(function(g) { giornoVersamento[g] = v; }); });
-  var spesePerGiorno = {};
-  (speseRes.data || []).forEach(function(s) { spesePerGiorno[s.data] = (spesePerGiorno[s.data] || 0) + Number(s.importo || 0); });
-  var creditiPerGiorno = {};
-  (creditiRes.data || []).forEach(function(cc) {
-    var d = cc.data; if (!creditiPerGiorno[d]) creditiPerGiorno[d] = { aperti: 0, chiusi: 0 };
-    if (cc.chiuso) creditiPerGiorno[d].chiusi += Number(cc.importo || 0);
-    else creditiPerGiorno[d].aperti += Number(cc.importo || 0);
+// Giorni per la modifica di un versamento: il mese indicato, allargato ai
+// giorni già coperti dal versamento anche se cadono in un altro mese.
+async function _corrCaricaRigheMese(anno, mese, giorniCoperti) {
+  var mm = String(mese).padStart(2, '0');
+  var daISO = anno + '-' + mm + '-01';
+  var aISO = anno + '-' + mm + '-' + String(new Date(anno, mese, 0).getDate()).padStart(2, '0');
+  (giorniCoperti || []).forEach(function(g) {
+    var gs = _corrGiornoIso(g);
+    if (gs < daISO) daISO = gs;
+    if (gs > aISO) aISO = gs;
   });
-  var righe = [];
-  for (var g = 1; g <= ultimoG; g++) {
-    var dStr = anno + '-' + String(mese).padStart(2, '0') + '-' + String(g).padStart(2, '0');
-    var c = cassaMap[dStr];
-    var contanti = c ? Number(c.contanti || 0) : 0;
-    var saldoCred = creditiPerGiorno[dStr] ? (creditiPerGiorno[dStr].chiusi - creditiPerGiorno[dStr].aperti) : 0;
-    var totSpese = spesePerGiorno[dStr] || 0;
-    var daVersare = Math.round((contanti + saldoCred - totSpese) * 100) / 100;
-    righe.push({ giorno: g, data: dStr, daVersare: daVersare, versamento: giornoVersamento[dStr] || null, hasCassa: !!c });
-  }
-  return righe;
+  var dati = await _corrCaricaGiorni(daISO, aISO);
+  return dati.righe;
 }
 
 async function _corrSalvaModificaVersamento(id) {
