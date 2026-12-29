@@ -1,8 +1,8 @@
 // PhoenixFuel — Stazione: Prezzi pompa, Versamenti, Magazzino, Acquisti
-// v20261229b — Acquisti stazione: filtri periodo corretti (vince l'ultimo toccato,
+// v20261229c — Acquisti stazione: filtri periodo corretti (vince l'ultimo toccato,
 //   data singola valida, mese senza anno = anno corrente), filtro prodotto,
 //   colonna DAS che apre il DAS firmato della consegna (o il documento del
-//   fornitore), numero DAS in stampa.
+//   fornitore), numero DAS in stampa, riepilogo per mese (pagina e stampa).
 async function caricaTabPrezzi() { await caricaStoricoPrezzi(); }
 
 async function salvaPrezziPompa() {
@@ -344,7 +344,7 @@ async function caricaGiacenzeStazione() {
 }
 
 // ══════════════════════════════════════════════════════════════════
-// ACQUISTI STAZIONE OPPIDO — v20261229b
+// ACQUISTI STAZIONE OPPIDO — v20261229c
 // Filtri: anno / mese / da / a / prodotto. Regole:
 //   • vince l'ULTIMO filtro di periodo toccato: se cambi anno o mese le date
 //     si svuotano; se metti una data, anno e mese tornano su "Tutti";
@@ -358,6 +358,8 @@ async function caricaGiacenzeStazione() {
 // registro fiscale o dal DAS emesso da noi (das_documenti). Sulla pagina ogni
 // riga ha il pulsante per aprire il file; in stampa esce solo il numero.
 // Un DAS emesso ma senza file firmato si vede come "emesso, non firmato".
+// RIEPILOGO PER MESE: una riga per mese sugli stessi ordini filtrati, con i
+// litri divisi per prodotto quando i prodotti sono più di uno.
 // ══════════════════════════════════════════════════════════════════
 var _STZ_ACQ_MESI = ['','Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
 
@@ -589,6 +591,61 @@ function _calcolaRiepilogoAcquisti(ordini) {
   return { perProdotto, totLitri, totImponibile, totIva, totTotale };
 }
 
+// Totali per mese sugli ordini già filtrati. Stessi calcoli del riepilogo
+// per prodotto, così i totali delle due tabelle coincidono.
+function _stzAcqRiepilogoMesi(ordini) {
+  var perMese = {}, prodotti = {};
+  (ordini || []).forEach(function(r) {
+    var chiave = String(r.data || '').substring(0, 7); // AAAA-MM
+    var litri = Number(r.litri);
+    var costoL = Number(r.costo_litro) + Number(r.trasporto_litro || 0);
+    var aliquotaIva = Number(r.iva) || 22;
+    var imponibile = costoL * litri;
+    var iva = imponibile * aliquotaIva / 100;
+    if (!perMese[chiave]) perMese[chiave] = { chiave: chiave, ordini: 0, litri: 0, imponibile: 0, iva: 0, totale: 0, litriProdotto: {} };
+    var m = perMese[chiave];
+    m.ordini++; m.litri += litri; m.imponibile += imponibile; m.iva += iva; m.totale += imponibile + iva;
+    m.litriProdotto[r.prodotto] = (m.litriProdotto[r.prodotto] || 0) + litri;
+    prodotti[r.prodotto] = (prodotti[r.prodotto] || 0) + litri;
+  });
+  var mesi = Object.keys(perMese).sort().map(function(k) {
+    var m = perMese[k];
+    var mm = parseInt(k.substring(5, 7), 10);
+    m.label = (_STZ_ACQ_MESI[mm] || k) + ' ' + k.substring(0, 4);
+    return m;
+  });
+  var nomi = Object.keys(prodotti).sort(function(x, y) {
+    var gx = String(x).toLowerCase().indexOf('gasolio') >= 0, gy = String(y).toLowerCase().indexOf('gasolio') >= 0;
+    if (gx && !gy) return -1;
+    if (!gx && gy) return 1;
+    return String(x).localeCompare(String(y));
+  });
+  return { mesi: mesi, prodotti: nomi, litriProdotto: prodotti };
+}
+
+// Tabella "Riepilogo per mese". perStampa = stile del report stampabile.
+function _stzAcqTabellaMesi(ordini, r, perStampa) {
+  var rm = _stzAcqRiepilogoMesi(ordini);
+  var conProdotti = rm.prodotti.length > 1;
+  var c = perStampa ? 'padding:6px 8px;border:1px solid #ddd' : '';
+  var n = (perStampa ? c + ';' : '') + 'text-align:right;font-family:' + (perStampa ? 'Courier New,monospace' : 'var(--font-mono)');
+  var td = function(stile, testo) { return '<td' + (stile ? ' style="' + stile + '"' : '') + '>' + testo + '</td>'; };
+  var h = '<table><thead><tr><th>Mese</th><th>Ordini</th>';
+  if (conProdotti) rm.prodotti.forEach(function(p) { h += '<th>Litri ' + esc(p) + '</th>'; });
+  h += '<th>Litri' + (conProdotti ? ' totali' : '') + '</th><th>Prezzo medio €/L</th><th>Imponibile</th><th>IVA</th><th>Totale</th></tr></thead><tbody>';
+  rm.mesi.forEach(function(m) {
+    h += '<tr>' + td(c, '<strong>' + esc(m.label) + '</strong>') + td((c ? c + ';' : '') + 'text-align:center', m.ordini);
+    if (conProdotti) rm.prodotti.forEach(function(p) { h += td(n, m.litriProdotto[p] ? fmtL(m.litriProdotto[p]) : '—'); });
+    h += td(n, fmtL(m.litri)) + td(n, m.litri > 0 ? '€ ' + (m.imponibile / m.litri).toFixed(6) : '—') + td(n, fmtE(m.imponibile)) + td(n, fmtE(m.iva)) + td(n + ';font-weight:' + (perStampa ? 'bold' : '600'), fmtE(m.totale)) + '</tr>';
+  });
+  var ct = perStampa ? 'padding:8px;border:1px solid #ddd' : '';
+  var nt = (perStampa ? ct + ';' : '') + 'text-align:right;font-family:' + (perStampa ? 'Courier New,monospace' : 'var(--font-mono)');
+  h += '<tr' + (perStampa ? ' class="tot"' : ' style="border-top:2px solid var(--accent);font-weight:600"') + '>' + td(ct, 'TOTALE') + td((ct ? ct + ';' : '') + 'text-align:center', ordini.length);
+  if (conProdotti) rm.prodotti.forEach(function(p) { h += td(nt, fmtL(rm.litriProdotto[p])); });
+  h += td(nt, fmtL(r.totLitri)) + td(nt, r.totLitri > 0 ? '€ ' + (r.totImponibile / r.totLitri).toFixed(6) : '—') + td(nt, fmtE(r.totImponibile)) + td(nt, fmtE(r.totIva)) + td(nt + ';font-weight:' + (perStampa ? 'bold' : '700'), fmtE(r.totTotale)) + '</tr>';
+  return h + '</tbody></table>';
+}
+
 var _stzAcqGiro = 0; // scarta le risposte arrivate dopo un filtro più recente
 
 async function caricaReportAcquistiStazione() {
@@ -660,6 +717,10 @@ async function caricaReportAcquistiStazione() {
   html += '<tr style="border-top:2px solid var(--accent);font-weight:600"><td>TOTALE</td><td style="text-align:center">'+ordini.length+'</td><td style="'+mono+';text-align:right">'+fmtL(r.totLitri)+'</td><td style="'+mono+';text-align:right">€ '+(r.totLitri>0?(r.totImponibile/r.totLitri).toFixed(6):'—')+'</td><td style="'+mono+';text-align:right">'+fmtE(r.totImponibile)+'</td><td style="'+mono+';text-align:right">'+fmtE(r.totIva)+'</td><td style="'+mono+';text-align:right;font-weight:700">'+fmtE(r.totTotale)+'</td></tr>';
   html += '</tbody></table></div>';
 
+  // Riepilogo per mese
+  html += '<div style="font-size:12px;font-weight:600;color:#6B5FCC;margin-bottom:6px;margin-top:16px;text-transform:uppercase">Riepilogo per mese</div>';
+  html += '<div style="overflow-x:auto">' + _stzAcqTabellaMesi(ordini, r, false) + '</div>';
+
   // Dettaglio ordini
   html += '<div style="font-size:12px;font-weight:600;color:#6B5FCC;margin-bottom:6px;margin-top:16px;text-transform:uppercase">Dettaglio ordini</div>';
   html += '<div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Data</th><th>Prodotto</th><th>Fornitore</th><th>Litri</th><th>€/L netto<br><span style="font-weight:400;font-size:9px;color:#888">(prodotto + trasporto)</span></th><th>Imponibile</th><th>IVA</th><th>Totale</th><th>DAS</th></tr></thead><tbody>';
@@ -726,6 +787,9 @@ async function stampaReportAcquistiStazione() {
 
   html += '<div style="font-size:12px;font-weight:bold;color:#6B5FCC;margin-bottom:6px;text-transform:uppercase">Riepilogo per prodotto</div>';
   html += '<table><thead><tr><th>Prodotto</th><th>Ordini</th><th>Litri</th><th>Prezzo medio €/L</th><th>Imponibile</th><th>IVA</th><th>Totale</th></tr></thead><tbody>' + riepilogoHtml + '</tbody></table>';
+
+  html += '<div style="font-size:12px;font-weight:bold;color:#6B5FCC;margin-bottom:6px;text-transform:uppercase">Riepilogo per mese</div>';
+  html += _stzAcqTabellaMesi(ordini, r, true);
 
   html += '<div style="font-size:12px;font-weight:bold;color:#6B5FCC;margin-bottom:6px;text-transform:uppercase">Dettaglio ordini</div>';
   html += '<table><thead><tr><th>#</th><th>Data</th><th>Prodotto</th><th>Fornitore</th><th>Litri</th><th>€/L netto</th><th>Imponibile</th><th>IVA</th><th>Totale</th><th>N. DAS</th></tr></thead><tbody>' + righeHtml + '</tbody></table>';
