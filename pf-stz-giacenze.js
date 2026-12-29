@@ -1,3 +1,8 @@
+// VERSIONE 29/12/2026 a - SCATTI A VUOTO: sono un PIU' sulla giacenza, non un meno.
+//   Lo scatto fa avanzare il totalizzatore senza che il prodotto esca: i litri
+//   venduti (differenza letture) lo contengono gia', quindi va riaggiunto.
+//   Corretti: giacenza presunta, riga a schermo, totali anno, stampa e la
+//   rettifica generata dalla chiusura mese (ora positiva).
 // VERSIONE 26/05/2026 a - FIX BUG LIMIT 1000: paginazione vera _pfFetchAllPages
 // PhoenixFuel — Stazione: Giacenze mensili
 
@@ -200,7 +205,8 @@ async function caricaGiacenzeMensili() {
       var caliTecnici = salv.cali_tecnici !== undefined && salv.cali_tecnici !== null ? Number(salv.cali_tecnici) : caliSuggeriti;
       var giacRilevata = salv.giacenza_rilevata !== undefined && salv.giacenza_rilevata !== null ? Number(salv.giacenza_rilevata) : null;
 
-      var giacPresunta = Math.round((giacCorr + entrate + eccedenze - caliV - scatti - caliTecnici - venduti) * 100) / 100;
+      // scatti a vuoto: riaggiunti (i venduti da letture li contengono)
+      var giacPresunta = Math.round((giacCorr + entrate + eccedenze + scatti - caliV - caliTecnici - venduti) * 100) / 100;
       var diffMese = giacRilevata !== null ? Math.round((giacPresunta - giacRilevata) * 100) / 100 : null;
       if (diffMese !== null) diffCum = Math.round((diffCum + diffMese) * 100) / 100;
 
@@ -262,7 +268,7 @@ function renderGiacenzeMensili() {
       { key: 'entrate', label: '+ Entrate (carichi)', cls: 'auto', badge: 'auto', color: '#0C447C', bg: '#E6F1FB' },
       { key: 'eccedenze', label: '+ Eccedenze viaggio', cls: 'manual', badge: 'man.', color: '#633806', bg: '#FAEEDA', input: 'eccedenze_viaggio' },
       { key: 'caliViaggio', label: '- Cali viaggio', cls: 'manual', badge: 'man.', color: '#633806', bg: '#FAEEDA', input: 'cali_viaggio', neg: true },
-      { key: 'scatti', label: '- Scatti a vuoto', cls: 'manual', badge: 'man.', color: '#633806', bg: '#FAEEDA', input: 'scatti_vuoto', neg: true },
+      { key: 'scatti', label: '+ Scatti a vuoto', cls: 'manual', badge: 'man.', color: '#633806', bg: '#FAEEDA', input: 'scatti_vuoto' },
       { key: 'caliTecnici', label: '- Cali tecnici', cls: 'sug', badge: 'sug.', color: '#3C3489', bg: '#EEEDFE', input: 'cali_tecnici', neg: true },
       { key: 'venduti', label: '- Litri venduti (pompe)', cls: 'auto', badge: 'auto', color: '#0C447C', bg: '#E6F1FB', neg: true }
     ];
@@ -272,6 +278,7 @@ function renderGiacenzeMensili() {
       html += '<tr style="' + bgStyle + '"><td style="padding:5px 8px;border:0.5px solid var(--border);color:var(--text-muted)">' + r.label;
       html += ' <span style="display:inline-block;font-size:8px;padding:1px 5px;border-radius:3px;background:' + r.bg + ';color:' + r.color + ';margin-left:3px">' + r.badge + '</span>';
       if (r.key === 'caliTecnici') html += '<br/><span style="font-size:9px;color:#534AB7">suggerimento: entrate x ' + coeff + '</span>';
+      if (r.key === 'scatti') html += '<br/><span style="font-size:9px;color:#633806">litri contati dal totalizzatore ma rimasti in cisterna</span>';
       html += '</td>';
       mesiIdx.forEach(function(i) {
         var d = dati[i];
@@ -375,7 +382,7 @@ function _renderTotaliAnno() {
     { label: 'Totale entrate', bg: '#E6F1FB', calc: function(d) { var s = 0; d.forEach(function(m) { s += m.entrate; }); return s; } },
     { label: 'Totale eccedenze viaggio', bg: '#FAEEDA', calc: function(d) { var s = 0; d.forEach(function(m) { s += m.eccedenze; }); return s; } },
     { label: 'Totale cali viaggio', bg: '#FAEEDA', neg: true, calc: function(d) { var s = 0; d.forEach(function(m) { s += m.caliViaggio; }); return s; } },
-    { label: 'Totale scatti a vuoto', bg: '#FAEEDA', neg: true, calc: function(d) { var s = 0; d.forEach(function(m) { s += m.scatti; }); return s; } },
+    { label: 'Totale scatti a vuoto (+)', bg: '#FAEEDA', calc: function(d) { var s = 0; d.forEach(function(m) { s += m.scatti; }); return s; } },
     { label: 'Totale cali tecnici', bg: '#EEEDFE', neg: true, calc: function(d) { var s = 0; d.forEach(function(m) { s += m.caliTecnici; }); return s; } },
     { label: 'Totale litri venduti', bg: '#E6F1FB', neg: true, calc: function(d) { var s = 0; d.forEach(function(m) { s += m.venduti; }); return s; } }
   ];
@@ -506,7 +513,7 @@ async function stampaGiacenzeMensili() {
     h += '<table><thead><tr><th style="text-align:left"></th>';
     _gmMesi.forEach(function(m) { h += '<th>' + m.substring(0, 3) + '</th>'; });
     h += '</tr></thead><tbody>';
-    var labels = ['Giac. inizio','+ Entrate','+ Eccedenze','- Cali viaggio','- Scatti vuoto','- Cali tecnici','- Venduti','','= Giac. presunta','Giac. rilevata','Diff. mese','Diff. cumulata'];
+    var labels = ['Giac. inizio','+ Entrate','+ Eccedenze','- Cali viaggio','+ Scatti vuoto','- Cali tecnici','- Venduti','','= Giac. presunta','Giac. rilevata','Diff. mese','Diff. cumulata'];
     var keys = ['giacInizio','entrate','eccedenze','caliViaggio','scatti','caliTecnici','venduti','sep','giacPresunta','giacRilevata','diffMese','diffCumulata'];
     keys.forEach(function(key, ki) {
       if (key === 'sep') { h += '<tr><td style="padding:1px;border:none;border-top:2px solid ' + col + '" colspan="13"></td></tr>'; return; }
@@ -517,7 +524,7 @@ async function stampaGiacenzeMensili() {
         var val = dati[m][key];
         if (val === null || val === undefined) { h += '<td class="m" style="border:1px solid #ccc;color:#999">—</td>'; }
         else {
-          var neg = ki >= 3 && ki <= 6;
+          var neg = ki >= 3 && ki <= 6 && key !== 'scatti';
           var isRes = ki >= 10;
           var c2 = isRes ? (val >= 0 ? '#27500A' : '#A32D2D') : neg ? '#A32D2D' : '';
           h += '<td class="m" style="border:1px solid #ccc;' + (c2 ? 'color:' + c2 : '') + '">' + (isRes && val >= 0 ? '+' : '') + _sep(Math.round(val).toLocaleString('it-IT')) + '</td>';
@@ -764,7 +771,8 @@ async function _stzChiudiRiapriMese(prodotto, mese, azione) {
   if (Number(d.eccedenze||0) > 0) daCreare.push({ causale: 'eccedenze_viaggio', differenza: Number(d.eccedenze) });
   if (Number(d.caliViaggio||0) > 0) daCreare.push({ causale: 'cali_viaggio', differenza: -Number(d.caliViaggio) });
   if (Number(d.caliTecnici||0) > 0) daCreare.push({ causale: 'cali_tecnici', differenza: -Number(d.caliTecnici) });
-  if (Number(d.scatti||0) > 0) daCreare.push({ causale: 'scatti_vuoto', differenza: -Number(d.scatti) });
+  // scatti a vuoto: rettifica POSITIVA (litri contati dalle pompe ma mai usciti)
+  if (Number(d.scatti||0) > 0) daCreare.push({ causale: 'scatti_vuoto', differenza: Number(d.scatti) });
 
   if (!daCreare.length) {
     if (!confirm('Nessuna causale valorizzata per ' + prodotto + ' ' + _gmMesi[mese-1] + '. Vuoi chiudere il mese comunque (senza generare rettifiche)?')) {
