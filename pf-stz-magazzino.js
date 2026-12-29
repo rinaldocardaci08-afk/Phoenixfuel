@@ -1,4 +1,8 @@
 // PhoenixFuel — Stazione: Prezzi pompa, Versamenti, Magazzino, Acquisti
+// v20261229b — Acquisti stazione: filtri periodo corretti (vince l'ultimo toccato,
+//   data singola valida, mese senza anno = anno corrente), filtro prodotto,
+//   colonna DAS che apre il DAS firmato della consegna (o il documento del
+//   fornitore), numero DAS in stampa.
 async function caricaTabPrezzi() { await caricaStoricoPrezzi(); }
 
 async function salvaPrezziPompa() {
@@ -339,28 +343,230 @@ async function caricaGiacenzeStazione() {
   document.getElementById('stz-magazzino-content').innerHTML = linkHtml;
 }
 
-async function _queryAcquistiStazione() {
-  var anno = document.getElementById('stz-acq-anno').value;
-  var mese = document.getElementById('stz-acq-mese').value;
-  var da = document.getElementById('stz-acq-da').value;
-  var a = document.getElementById('stz-acq-a').value;
+// ══════════════════════════════════════════════════════════════════
+// ACQUISTI STAZIONE OPPIDO — v20261229b
+// Filtri: anno / mese / da / a / prodotto. Regole:
+//   • vince l'ULTIMO filtro di periodo toccato: se cambi anno o mese le date
+//     si svuotano; se metti una data, anno e mese tornano su "Tutti";
+//   • una data sola vale: solo "Da" = da quel giorno in poi, solo "A" = fino
+//     a quel giorno;
+//   • mese senza anno = anno corrente;
+//   • il prodotto si somma al periodo.
+// DAS, in ordine: (1) DAS FIRMATO della consegna, il file allegato in
+// Consegne (ordini.das_firmato_url); (2) documenti del fornitore caricati in
+// Allegati → DAS ricevuti (documenti_ordine, tipo 'das'). Il numero viene dal
+// registro fiscale o dal DAS emesso da noi (das_documenti). Sulla pagina ogni
+// riga ha il pulsante per aprire il file; in stampa esce solo il numero.
+// Un DAS emesso ma senza file firmato si vede come "emesso, non firmato".
+// ══════════════════════════════════════════════════════════════════
+var _STZ_ACQ_MESI = ['','Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
 
-  var query = sb.from('ordini').select('*').eq('tipo_ordine','stazione_servizio').neq('stato','annullato');
-  var periodoLabel = 'Tutti i dati';
-  if (da && a) {
-    query = query.gte('data', da).lte('data', a);
-    periodoLabel = new Date(da+'T12:00:00').toLocaleDateString('it-IT') + ' — ' + new Date(a+'T12:00:00').toLocaleDateString('it-IT');
-  } else if (anno && mese) {
-    var ultimoGiorno = new Date(parseInt(anno), parseInt(mese), 0).getDate();
-    query = query.gte('data', anno+'-'+mese+'-01').lte('data', anno+'-'+mese+'-'+String(ultimoGiorno).padStart(2,'0'));
-    var MESI = ['','Gennaio','Febbraio','Marzo','Aprile','Maggio','Giugno','Luglio','Agosto','Settembre','Ottobre','Novembre','Dicembre'];
-    periodoLabel = MESI[parseInt(mese)] + ' ' + anno;
+function _stzAcqVal(id) {
+  var el = document.getElementById(id);
+  return el ? (el.value || '') : '';
+}
+
+function _stzAcqFmtData(iso) {
+  return new Date(iso + 'T12:00:00').toLocaleDateString('it-IT');
+}
+
+// Legge i filtri a schermo e restituisce intervallo, prodotto ed etichetta.
+function _stzAcqFiltri() {
+  var anno = _stzAcqVal('stz-acq-anno');
+  var mese = _stzAcqVal('stz-acq-mese');
+  var da = _stzAcqVal('stz-acq-da');
+  var a = _stzAcqVal('stz-acq-a');
+  var prodotto = _stzAcqVal('stz-acq-prodotto');
+  var dal = '', al = '', periodoLabel = 'Tutti i dati';
+
+  if (da || a) {
+    // Se le due date sono invertite si scambiano: l'intervallo resta valido.
+    if (da && a && da > a) { var t = da; da = a; a = t; }
+    dal = da; al = a;
+    if (da && a) periodoLabel = _stzAcqFmtData(da) + ' — ' + _stzAcqFmtData(a);
+    else if (da) periodoLabel = 'dal ' + _stzAcqFmtData(da);
+    else periodoLabel = 'fino al ' + _stzAcqFmtData(a);
+  } else if (mese) {
+    if (!anno) anno = String(new Date().getFullYear());
+    var ultimoGiorno = new Date(parseInt(anno, 10), parseInt(mese, 10), 0).getDate();
+    dal = anno + '-' + mese + '-01';
+    al = anno + '-' + mese + '-' + String(ultimoGiorno).padStart(2, '0');
+    periodoLabel = _STZ_ACQ_MESI[parseInt(mese, 10)] + ' ' + anno;
   } else if (anno) {
-    query = query.gte('data', anno+'-01-01').lte('data', anno+'-12-31');
+    dal = anno + '-01-01';
+    al = anno + '-12-31';
     periodoLabel = 'Anno ' + anno;
   }
-  var { data: ordini } = await query.order('data',{ascending:false});
-  return { ordini: ordini || [], periodoLabel: periodoLabel };
+  return { dal: dal, al: al, prodotto: prodotto, periodoLabel: periodoLabel, prodottoLabel: prodotto || 'Tutti i prodotti' };
+}
+
+// Chiamata dai filtri di periodo: 'mese' = anno o mese, 'date' = Da o A.
+function stzAcqCambiaPeriodo(origine) {
+  var elAnno = document.getElementById('stz-acq-anno');
+  var elMese = document.getElementById('stz-acq-mese');
+  var elDa = document.getElementById('stz-acq-da');
+  var elA = document.getElementById('stz-acq-a');
+  if (origine === 'date') {
+    if ((elDa && elDa.value) || (elA && elA.value)) {
+      if (elAnno) elAnno.value = '';
+      if (elMese) elMese.value = '';
+    }
+  } else {
+    if (elDa) elDa.value = '';
+    if (elA) elA.value = '';
+    // mese scelto senza anno: si mostra l'anno corrente, che è quello usato
+    if (elMese && elMese.value && elAnno && !elAnno.value) elAnno.value = String(new Date().getFullYear());
+  }
+  caricaReportAcquistiStazione();
+}
+
+function stzAcqAzzeraFiltri() {
+  var elAnno = document.getElementById('stz-acq-anno');
+  if (elAnno) elAnno.value = String(new Date().getFullYear());
+  ['stz-acq-mese', 'stz-acq-da', 'stz-acq-a', 'stz-acq-prodotto'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  caricaReportAcquistiStazione();
+}
+
+// Tendina prodotti: quelli delle cisterne della stazione. Si riempie una volta.
+async function _stzAcqPopolaProdotti() {
+  var sel = document.getElementById('stz-acq-prodotto');
+  if (!sel || sel.options.length > 1) return;
+  var res = await sb.from('cisterne').select('prodotto').eq('sede', 'stazione_oppido');
+  var visti = {};
+  (res.data || []).forEach(function(c) { if (c.prodotto) visti[c.prodotto] = true; });
+  var nomi = Object.keys(visti).sort(function(x, y) {
+    var gx = x.toLowerCase().indexOf('gasolio') >= 0, gy = y.toLowerCase().indexOf('gasolio') >= 0;
+    if (gx && !gy) return -1;
+    if (!gx && gy) return 1;
+    return x.localeCompare(y);
+  });
+  if (sel.options.length > 1) return; // un altro caricamento ha già riempito
+  nomi.forEach(function(n) { _stzAcqAggiungiProdotto(sel, n); });
+}
+
+function _stzAcqAggiungiProdotto(sel, nome) {
+  for (var i = 0; i < sel.options.length; i++) { if (sel.options[i].value === nome) return; }
+  var o = document.createElement('option');
+  o.value = nome; o.textContent = nome;
+  sel.appendChild(o);
+}
+
+async function _queryAcquistiStazione() {
+  var f = _stzAcqFiltri();
+  var costruisci = function() {
+    var q = sb.from('ordini').select('*').eq('tipo_ordine', 'stazione_servizio').neq('stato', 'annullato');
+    if (f.dal) q = q.gte('data', f.dal);
+    if (f.al) q = q.lte('data', f.al);
+    if (f.prodotto) q = q.eq('prodotto', f.prodotto);
+    return q.order('data', { ascending: false }).order('id', { ascending: true });
+  };
+  var ordini = [], errore = null;
+  try {
+    if (typeof _pfFetchAllPages === 'function') {
+      ordini = await _pfFetchAllPages(costruisci);
+    } else {
+      var res = await costruisci();
+      if (res.error) errore = res.error.message;
+      ordini = res.data || [];
+    }
+  } catch (e) {
+    errore = (e && e.message) ? e.message : String(e);
+  }
+  return { ordini: ordini || [], periodoLabel: f.periodoLabel, prodottoLabel: f.prodottoLabel, filtri: f, errore: errore };
+}
+
+// DAS del fornitore e numeri DAS degli ordini. Mappa per ordine_id:
+//   { firmato: {url, nome} | null, docs: [ {nome_file, percorso_storage, ...} ],
+//     emesso: true se esiste un DAS emesso da noi, numero: 'testo' | '' }
+async function _stzAcqCaricaDas(ordini) {
+  var mappa = {};
+  var ids = (ordini || []).map(function(o) {
+    var url = String(o.das_firmato_url || '').trim();
+    mappa[o.id] = {
+      firmato: /^https?:\/\//i.test(url) ? { url: url, nome: o.das_firmato_nome || 'DAS firmato' } : null,
+      docs: [], emesso: false, numero: ''
+    };
+    return o.id;
+  });
+  var avvisi = [];
+  var BLOCCO = 80; // id per chiamata: evita indirizzi troppo lunghi
+  for (var i = 0; i < ids.length; i += BLOCCO) {
+    var parte = ids.slice(i, i + BLOCCO);
+    var ris = await Promise.all([
+      sb.from('documenti_ordine').select('ordine_id,nome_file,percorso_storage,tipo,created_at').eq('tipo', 'das').in('ordine_id', parte),
+      sb.from('movimenti_fiscali').select('ordine_id,num_das').in('ordine_id', parte),
+      sb.from('das_documenti').select('ordine_id,numero_progressivo,anno,num_documento').in('ordine_id', parte)
+    ]);
+    if (ris[0].error) avvisi.push('documenti DAS: ' + ris[0].error.message);
+    if (ris[1].error) avvisi.push('numeri DAS (registro): ' + ris[1].error.message);
+    if (ris[2].error) avvisi.push('numeri DAS (documenti): ' + ris[2].error.message);
+    (ris[0].data || []).forEach(function(d) { if (mappa[d.ordine_id]) mappa[d.ordine_id].docs.push(d); });
+    // Numero: prima quello del registro fiscale, poi quello del documento DAS.
+    (ris[1].data || []).forEach(function(m) {
+      if (mappa[m.ordine_id] && m.num_das) mappa[m.ordine_id].numero = String(m.num_das);
+    });
+    (ris[2].data || []).forEach(function(d) {
+      var v = mappa[d.ordine_id];
+      if (!v) return;
+      v.emesso = true;
+      if (v.numero) return;
+      if (d.num_documento) v.numero = String(d.num_documento);
+      else if (d.numero_progressivo != null) v.numero = d.numero_progressivo + (d.anno ? '/' + d.anno : '');
+    });
+  }
+  Object.keys(mappa).forEach(function(k) {
+    mappa[k].docs.sort(function(x, y) { return String(x.created_at || '') < String(y.created_at || '') ? -1 : 1; });
+  });
+  return { mappa: mappa, avvisi: avvisi };
+}
+
+function _stzAcqUrlDas(percorso) {
+  return SUPABASE_URL + '/storage/v1/object/public/Das/' + encodeURI(percorso || '');
+}
+
+function _stzAcqEImmagine(nome) {
+  return /\.(jpe?g|png|gif|webp)$/i.test(String(nome || ''));
+}
+
+function _stzAcqHaFile(info) {
+  return !!(info && (info.firmato || info.docs.length));
+}
+
+function _stzAcqPulsanteDas(url, nomeFile, etichetta, verde) {
+  var stile = 'display:inline-block;background:' + (verde ? '#EAF3DE' : '#E6F1FB') + ';border:0.5px solid ' + (verde ? '#639922' : '#378ADD') + ';color:' + (verde ? '#27500A' : '#0C447C') + ';font-size:11px;font-weight:600;padding:4px 10px;border-radius:6px;cursor:pointer;text-decoration:none;margin:1px 2px;font-family:inherit';
+  var pulito = String(url).replace(/'/g, '%27').replace(/"/g, '%22').replace(/</g, '%3C').replace(/>/g, '%3E');
+  // immagine se lo dice il nome del file o l'indirizzo (senza la parte dopo ?)
+  if (_stzAcqEImmagine(nomeFile) || _stzAcqEImmagine(String(url).split('?')[0])) {
+    return '<button type="button" title="' + esc(nomeFile) + '" onclick="apriLightbox(\'' + pulito + '\')" style="' + stile + '">' + etichetta + '</button>';
+  }
+  return '<a href="' + pulito + '" target="_blank" rel="noopener" title="' + esc(nomeFile) + '" style="' + stile + '">' + etichetta + '</a>';
+}
+
+// Cella DAS per la pagina: pulsanti che aprono i file, oppure lo stato.
+function _stzAcqCellaDas(info) {
+  var numero = info && info.numero ? '<div style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted)">n. ' + esc(info.numero) + '</div>' : '';
+  if (!_stzAcqHaFile(info)) {
+    if (info && info.emesso) {
+      return '<span title="Il DAS è stato emesso ma in Consegne non è allegato il file firmato" style="display:inline-block;background:#FAEEDA;color:#633806;font-size:11px;font-weight:600;padding:3px 9px;border-radius:6px">emesso, non firmato</span>' + numero;
+    }
+    return '<span style="display:inline-block;background:#FCEBEB;color:#A32D2D;font-size:11px;font-weight:600;padding:3px 9px;border-radius:6px">manca</span>' + numero;
+  }
+  var h = '';
+  if (info.firmato) h += _stzAcqPulsanteDas(info.firmato.url, info.firmato.nome, '📄 Apri DAS', true);
+  info.docs.forEach(function(d, i) {
+    h += _stzAcqPulsanteDas(_stzAcqUrlDas(d.percorso_storage), d.nome_file, '📎 DAS fornitore' + (info.docs.length > 1 ? ' ' + (i + 1) : ''), false);
+  });
+  return h + numero;
+}
+
+// Testo DAS per la stampa: solo il numero.
+function _stzAcqTestoDasStampa(info) {
+  if (info && info.numero) return esc(info.numero);
+  if (_stzAcqHaFile(info)) return 'allegato, numero non registrato';
+  return '—';
 }
 
 function _calcolaRiepilogoAcquisti(ordini) {
@@ -383,22 +589,64 @@ function _calcolaRiepilogoAcquisti(ordini) {
   return { perProdotto, totLitri, totImponibile, totIva, totTotale };
 }
 
+var _stzAcqGiro = 0; // scarta le risposte arrivate dopo un filtro più recente
+
 async function caricaReportAcquistiStazione() {
   var el = document.getElementById('stz-acquisti-report');
   if (!el) return;
-  var { ordini, periodoLabel } = await _queryAcquistiStazione();
-  if (!ordini.length) { el.innerHTML = '<div class="loading">Nessun acquisto trovato per il periodo selezionato</div>'; return; }
-  var r = _calcolaRiepilogoAcquisti(ordini);
+  var giro = ++_stzAcqGiro;
+  await _stzAcqPopolaProdotti();
+  var q = await _queryAcquistiStazione();
+  if (giro !== _stzAcqGiro) return;
+  var ordini = q.ordini;
   var mono = 'font-family:var(--font-mono)';
-  var html = '';
+
+  // Striscia dei filtri applicati: si vede sempre cosa sta filtrando la tabella
+  var striscia = '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;padding:8px 12px;background:var(--bg);border:0.5px solid var(--border);border-radius:8px;font-size:12px">'
+    + '<span style="color:var(--text-muted)">Filtro applicato:</span>'
+    + '<strong>' + esc(q.periodoLabel) + '</strong>'
+    + '<span style="color:var(--text-muted)">·</span>'
+    + '<strong>' + esc(q.prodottoLabel) + '</strong>'
+    + '</div>';
+
+  if (q.errore) {
+    el.innerHTML = striscia + '<div style="background:#FCEBEB;border-left:4px solid #E24B4A;border-radius:8px;padding:12px 14px;color:#791F1F;font-size:12.5px">Errore nella lettura degli acquisti: ' + esc(q.errore) + '</div>';
+    return;
+  }
+  if (!ordini.length) {
+    el.innerHTML = striscia + '<div class="loading">Nessun acquisto trovato per il filtro selezionato</div>';
+    return;
+  }
+
+  // Prodotti presenti negli ordini ma non nelle cisterne: entrano nella tendina
+  var selProd = document.getElementById('stz-acq-prodotto');
+  if (selProd && !q.filtri.prodotto) {
+    ordini.forEach(function(o) { if (o.prodotto) _stzAcqAggiungiProdotto(selProd, o.prodotto); });
+  }
+
+  var das = await _stzAcqCaricaDas(ordini);
+  if (giro !== _stzAcqGiro) return;
+  var nMancanti = 0;
+  ordini.forEach(function(o) { if (!_stzAcqHaFile(das.mappa[o.id])) nMancanti++; });
+
+  var r = _calcolaRiepilogoAcquisti(ordini);
+  var html = striscia;
+
+  if (das.avvisi.length) {
+    html += '<div style="background:#FAEEDA;border-left:4px solid #BA7517;border-radius:8px;padding:10px 14px;margin-bottom:12px;color:#633806;font-size:12px">Non è stato possibile leggere tutto sui DAS — ' + esc(das.avvisi.join(' · ')) + '</div>';
+  }
 
   // KPI cards
+  var kpi = function(etichetta, valore, coloreSfondo, coloreTesto) {
+    return '<div style="background:' + (coloreSfondo || '#EEEDFE') + ';border-radius:8px;padding:12px 20px;flex:1;min-width:120px;text-align:center"><div style="font-size:10px;color:' + (coloreTesto || '#26215C') + ';text-transform:uppercase">' + etichetta + '</div><div style="font-size:20px;font-weight:700;' + mono + (coloreTesto ? ';color:' + coloreTesto : '') + '">' + valore + '</div></div>';
+  };
   html += '<div style="display:flex;gap:12px;margin-bottom:16px;flex-wrap:wrap">';
-  html += '<div style="background:#EEEDFE;border-radius:8px;padding:12px 20px;flex:1;min-width:120px;text-align:center"><div style="font-size:10px;color:#26215C;text-transform:uppercase">Litri totali</div><div style="font-size:20px;font-weight:700;'+mono+'">'+fmtL(r.totLitri)+'</div></div>';
-  html += '<div style="background:#EEEDFE;border-radius:8px;padding:12px 20px;flex:1;min-width:120px;text-align:center"><div style="font-size:10px;color:#26215C;text-transform:uppercase">Imponibile</div><div style="font-size:20px;font-weight:700;'+mono+'">'+fmtE(r.totImponibile)+'</div></div>';
-  html += '<div style="background:#EEEDFE;border-radius:8px;padding:12px 20px;flex:1;min-width:120px;text-align:center"><div style="font-size:10px;color:#26215C;text-transform:uppercase">IVA</div><div style="font-size:20px;font-weight:700;'+mono+'">'+fmtE(r.totIva)+'</div></div>';
-  html += '<div style="background:#EEEDFE;border-radius:8px;padding:12px 20px;flex:1;min-width:120px;text-align:center"><div style="font-size:10px;color:#26215C;text-transform:uppercase">Totale IVA incl.</div><div style="font-size:20px;font-weight:700;'+mono+'">'+fmtE(r.totTotale)+'</div></div>';
-  html += '<div style="background:#EEEDFE;border-radius:8px;padding:12px 20px;flex:1;min-width:120px;text-align:center"><div style="font-size:10px;color:#26215C;text-transform:uppercase">Ordini</div><div style="font-size:20px;font-weight:700;'+mono+'">'+ordini.length+'</div></div>';
+  html += kpi('Litri totali', fmtL(r.totLitri));
+  html += kpi('Imponibile', fmtE(r.totImponibile));
+  html += kpi('IVA', fmtE(r.totIva));
+  html += kpi('Totale IVA incl.', fmtE(r.totTotale));
+  html += kpi('Ordini', ordini.length);
+  html += nMancanti > 0 ? kpi('Senza file DAS', nMancanti, '#FCEBEB', '#A32D2D') : kpi('Senza file DAS', '0', '#EAF3DE', '#27500A');
   html += '</div>';
 
   // Riepilogo per prodotto
@@ -414,29 +662,34 @@ async function caricaReportAcquistiStazione() {
 
   // Dettaglio ordini
   html += '<div style="font-size:12px;font-weight:600;color:#6B5FCC;margin-bottom:6px;margin-top:16px;text-transform:uppercase">Dettaglio ordini</div>';
-  html += '<div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Data</th><th>Prodotto</th><th>Fornitore</th><th>Litri</th><th>€/L netto<br><span style="font-weight:400;font-size:9px;color:#888">(prodotto + trasporto)</span></th><th>Imponibile</th><th>IVA</th><th>Totale</th></tr></thead><tbody>';
+  html += '<div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Data</th><th>Prodotto</th><th>Fornitore</th><th>Litri</th><th>€/L netto<br><span style="font-weight:400;font-size:9px;color:#888">(prodotto + trasporto)</span></th><th>Imponibile</th><th>IVA</th><th>Totale</th><th>DAS</th></tr></thead><tbody>';
   ordini.forEach(function(o, i) {
     var litri = Number(o.litri), costoL = Number(o.costo_litro) + Number(o.trasporto_litro || 0), aliq = Number(o.iva)||22;
     var imp = costoL*litri, iva = imp*aliq/100, tot = imp+iva;
-    html += '<tr><td style="text-align:center">'+(i+1)+'</td><td>'+new Date(o.data+'T12:00:00').toLocaleDateString('it-IT')+'</td><td>'+esc(o.prodotto)+'</td><td>'+esc(o.fornitore)+'</td><td style="'+mono+';text-align:right">'+fmtL(litri)+'</td><td style="'+mono+';text-align:right">'+fmt(costoL)+'</td><td style="'+mono+';text-align:right">'+fmtE(imp)+'</td><td style="'+mono+';text-align:right">'+fmtE(iva)+'</td><td style="'+mono+';text-align:right;font-weight:600">'+fmtE(tot)+'</td></tr>';
+    html += '<tr><td style="text-align:center">'+(i+1)+'</td><td>'+_stzAcqFmtData(o.data)+'</td><td>'+esc(o.prodotto)+'</td><td>'+esc(o.fornitore)+'</td><td style="'+mono+';text-align:right">'+fmtL(litri)+'</td><td style="'+mono+';text-align:right">'+fmt(costoL)+'</td><td style="'+mono+';text-align:right">'+fmtE(imp)+'</td><td style="'+mono+';text-align:right">'+fmtE(iva)+'</td><td style="'+mono+';text-align:right;font-weight:600">'+fmtE(tot)+'</td><td style="text-align:center;white-space:nowrap">'+_stzAcqCellaDas(das.mappa[o.id])+'</td></tr>';
   });
-  html += '<tr style="border-top:2px solid var(--accent);font-weight:600"><td colspan="4">TOTALE</td><td style="'+mono+';text-align:right">'+fmtL(r.totLitri)+'</td><td></td><td style="'+mono+';text-align:right">'+fmtE(r.totImponibile)+'</td><td style="'+mono+';text-align:right">'+fmtE(r.totIva)+'</td><td style="'+mono+';text-align:right;font-weight:700">'+fmtE(r.totTotale)+'</td></tr>';
+  html += '<tr style="border-top:2px solid var(--accent);font-weight:600"><td colspan="4">TOTALE</td><td style="'+mono+';text-align:right">'+fmtL(r.totLitri)+'</td><td></td><td style="'+mono+';text-align:right">'+fmtE(r.totImponibile)+'</td><td style="'+mono+';text-align:right">'+fmtE(r.totIva)+'</td><td style="'+mono+';text-align:right;font-weight:700">'+fmtE(r.totTotale)+'</td><td></td></tr>';
   html += '</tbody></table></div>';
   el.innerHTML = html;
 }
 
 async function stampaReportAcquistiStazione() {
   var w = _apriReport("Report acquisti stazione"); if (!w) return;
-  var { ordini, periodoLabel } = await _queryAcquistiStazione();
-  if (!ordini || !ordini.length) { toast('Nessun acquisto trovato'); return; }
+  var q = await _queryAcquistiStazione();
+  var ordini = q.ordini, periodoLabel = q.periodoLabel;
+  if (q.errore) { toast('Errore: ' + q.errore); try { w.close(); } catch (e) {} return; }
+  if (!ordini || !ordini.length) { toast('Nessun acquisto trovato'); try { w.close(); } catch (e) {} return; }
   var r = _calcolaRiepilogoAcquisti(ordini);
+  var das = await _stzAcqCaricaDas(ordini);
+  var cella = 'padding:6px 8px;border:1px solid #ddd';
+  var cellaN = cella + ';text-align:right;font-family:Courier New,monospace';
 
   // Riepilogo per prodotto HTML
   var riepilogoHtml = '';
   Object.entries(r.perProdotto).forEach(function(e) {
     var prod = e[0], v = e[1];
     var pm = v.litri > 0 ? (v.costoSum / v.litri).toFixed(6) : '—';
-    riepilogoHtml += '<tr><td style="padding:6px 8px;border:1px solid #ddd"><strong>'+esc(prod)+'</strong></td><td style="padding:6px 8px;border:1px solid #ddd;text-align:center">'+v.ordini+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtL(v.litri)+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">€ '+pm+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(v.imponibile)+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(v.iva)+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace;font-weight:bold">'+fmtE(v.totale)+'</td></tr>';
+    riepilogoHtml += '<tr><td style="'+cella+'"><strong>'+esc(prod)+'</strong></td><td style="'+cella+';text-align:center">'+v.ordini+'</td><td style="'+cellaN+'">'+fmtL(v.litri)+'</td><td style="'+cellaN+'">€ '+pm+'</td><td style="'+cellaN+'">'+fmtE(v.imponibile)+'</td><td style="'+cellaN+'">'+fmtE(v.iva)+'</td><td style="'+cellaN+';font-weight:bold">'+fmtE(v.totale)+'</td></tr>';
   });
   riepilogoHtml += '<tr class="tot"><td style="padding:8px;border:1px solid #ddd">TOTALE</td><td style="padding:8px;border:1px solid #ddd;text-align:center">'+ordini.length+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtL(r.totLitri)+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">€ '+(r.totLitri>0?(r.totImponibile/r.totLitri).toFixed(6):'—')+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(r.totImponibile)+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(r.totIva)+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace;font-weight:bold">'+fmtE(r.totTotale)+'</td></tr>';
 
@@ -445,9 +698,9 @@ async function stampaReportAcquistiStazione() {
   ordini.forEach(function(o, i) {
     var litri = Number(o.litri), costoL = Number(o.costo_litro) + Number(o.trasporto_litro || 0), aliq = Number(o.iva)||22;
     var imp = costoL*litri, iva = imp*aliq/100, tot = imp+iva;
-    righeHtml += '<tr><td style="padding:6px 8px;border:1px solid #ddd;text-align:center">'+(i+1)+'</td><td style="padding:6px 8px;border:1px solid #ddd">'+new Date(o.data+'T12:00:00').toLocaleDateString('it-IT')+'</td><td style="padding:6px 8px;border:1px solid #ddd">'+esc(o.prodotto)+'</td><td style="padding:6px 8px;border:1px solid #ddd">'+esc(o.fornitore)+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtL(litri)+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmt(costoL)+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(imp)+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(iva)+'</td><td style="padding:6px 8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace;font-weight:bold">'+fmtE(tot)+'</td></tr>';
+    righeHtml += '<tr><td style="'+cella+';text-align:center">'+(i+1)+'</td><td style="'+cella+'">'+_stzAcqFmtData(o.data)+'</td><td style="'+cella+'">'+esc(o.prodotto)+'</td><td style="'+cella+'">'+esc(o.fornitore)+'</td><td style="'+cellaN+'">'+fmtL(litri)+'</td><td style="'+cellaN+'">'+fmt(costoL)+'</td><td style="'+cellaN+'">'+fmtE(imp)+'</td><td style="'+cellaN+'">'+fmtE(iva)+'</td><td style="'+cellaN+';font-weight:bold">'+fmtE(tot)+'</td><td style="'+cella+';text-align:center;font-family:Courier New,monospace">'+_stzAcqTestoDasStampa(das.mappa[o.id])+'</td></tr>';
   });
-  righeHtml += '<tr class="tot"><td style="padding:8px;border:1px solid #ddd" colspan="4">TOTALE</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtL(r.totLitri)+'</td><td></td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(r.totImponibile)+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(r.totIva)+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace;font-weight:bold">'+fmtE(r.totTotale)+'</td></tr>';
+  righeHtml += '<tr class="tot"><td style="padding:8px;border:1px solid #ddd" colspan="4">TOTALE</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtL(r.totLitri)+'</td><td style="padding:8px;border:1px solid #ddd"></td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(r.totImponibile)+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace">'+fmtE(r.totIva)+'</td><td style="padding:8px;border:1px solid #ddd;text-align:right;font-family:Courier New,monospace;font-weight:bold">'+fmtE(r.totTotale)+'</td><td style="padding:8px;border:1px solid #ddd"></td></tr>';
 
   var html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Acquisti Stazione Oppido</title>' +
     '<style>body{font-family:Arial,sans-serif;font-size:11px;margin:0;padding:15mm}' +
@@ -460,7 +713,7 @@ async function stampaReportAcquistiStazione() {
 
   html += '<div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #6B5FCC;padding-bottom:10px;margin-bottom:14px">';
   html += '<div><div style="font-size:20px;font-weight:bold;color:#6B5FCC">ACQUISTI STAZIONE OPPIDO</div>';
-  html += '<div style="font-size:12px;color:#666;margin-top:3px">Periodo: <strong>' + periodoLabel + '</strong> — Ordini: <strong>' + ordini.length + '</strong></div></div>';
+  html += '<div style="font-size:12px;color:#666;margin-top:3px">Periodo: <strong>' + esc(periodoLabel) + '</strong> — Prodotto: <strong>' + esc(q.prodottoLabel) + '</strong> — Ordini: <strong>' + ordini.length + '</strong></div></div>';
   html += '<div style="text-align:right"><div style="font-size:16px;font-weight:bold;letter-spacing:1px">PHOENIX FUEL SRL</div>';
   html += '<div style="font-size:10px;color:#666">Generato il: ' + new Date().toLocaleDateString('it-IT') + '</div></div></div>';
 
@@ -475,7 +728,7 @@ async function stampaReportAcquistiStazione() {
   html += '<table><thead><tr><th>Prodotto</th><th>Ordini</th><th>Litri</th><th>Prezzo medio €/L</th><th>Imponibile</th><th>IVA</th><th>Totale</th></tr></thead><tbody>' + riepilogoHtml + '</tbody></table>';
 
   html += '<div style="font-size:12px;font-weight:bold;color:#6B5FCC;margin-bottom:6px;text-transform:uppercase">Dettaglio ordini</div>';
-  html += '<table><thead><tr><th>#</th><th>Data</th><th>Prodotto</th><th>Fornitore</th><th>Litri</th><th>€/L netto</th><th>Imponibile</th><th>IVA</th><th>Totale</th></tr></thead><tbody>' + righeHtml + '</tbody></table>';
+  html += '<table><thead><tr><th>#</th><th>Data</th><th>Prodotto</th><th>Fornitore</th><th>Litri</th><th>€/L netto</th><th>Imponibile</th><th>IVA</th><th>Totale</th><th>N. DAS</th></tr></thead><tbody>' + righeHtml + '</tbody></table>';
 
   html += '<div class="no-print" style="position:fixed;bottom:20px;right:20px;display:flex;gap:8px">';
   html += '<button onclick="window.print()" style="border:none;padding:10px 18px;border-radius:8px;font-size:13px;cursor:pointer;font-weight:bold;background:#6B5FCC;color:#fff">🖨️ Stampa / PDF</button>';

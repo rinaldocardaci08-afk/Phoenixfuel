@@ -2174,16 +2174,20 @@
             <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
               <span>📦 Acquisti stazione Oppido</span>
               <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-                <select id="stz-acq-anno" onchange="caricaReportAcquistiStazione()" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)">
+                <select id="stz-acq-anno" onchange="stzAcqCambiaPeriodo('mese')" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)">
                   <option value="">Tutti gli anni</option>
                 </select>
-                <select id="stz-acq-mese" onchange="caricaReportAcquistiStazione()" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)">
+                <select id="stz-acq-mese" onchange="stzAcqCambiaPeriodo('mese')" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)">
                   <option value="">Tutti i mesi</option>
                   <option value="01">Gennaio</option><option value="02">Febbraio</option><option value="03">Marzo</option><option value="04">Aprile</option><option value="05">Maggio</option><option value="06">Giugno</option>
                   <option value="07">Luglio</option><option value="08">Agosto</option><option value="09">Settembre</option><option value="10">Ottobre</option><option value="11">Novembre</option><option value="12">Dicembre</option>
                 </select>
-                <input type="date" id="stz-acq-da" data-nav="day" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)" title="Da" onchange="caricaReportAcquistiStazione()" />
-                <input type="date" id="stz-acq-a" data-nav="day" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)" title="A" onchange="caricaReportAcquistiStazione()" />
+                <input type="date" id="stz-acq-da" data-nav="day" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)" title="Da" onchange="stzAcqCambiaPeriodo('date')" />
+                <input type="date" id="stz-acq-a" data-nav="day" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)" title="A" onchange="stzAcqCambiaPeriodo('date')" />
+                <select id="stz-acq-prodotto" onchange="caricaReportAcquistiStazione()" title="Prodotto" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text)">
+                  <option value="">Tutti i prodotti</option>
+                </select>
+                <button onclick="stzAcqAzzeraFiltri()" title="Torna all'anno corrente, tutti i prodotti" style="font-size:12px;padding:7px 12px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);cursor:pointer">↺ Azzera filtri</button>
                 <button class="btn-primary" style="font-size:12px;padding:7px 14px;background:#6B5FCC" onclick="stampaReportAcquistiStazione()">🖨️ Stampa PDF</button>
               </div>
             </div>
@@ -3210,7 +3214,7 @@
 <script src="pf-stz-marginalita.js?v=20260526a"></script>
 <script src="pf-stz-unificata.js?v=20261020a"></script>
 <script src="pf-stz-corrispettivi.js?v=20260608a"></script>
-<script src="pf-stz-magazzino.js?v=20260817a"></script>
+<script src="pf-stz-magazzino.js?v=20261229b"></script>
 <script src="pf-stz-prezzi.js?v=20260817a"></script>
 <script src="pf-stz-cassa.js?v=20260726c"></script>
 <script src="pf-stz-report.js?v=20260526a"></script>
