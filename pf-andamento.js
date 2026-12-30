@@ -1,4 +1,6 @@
 // PhoenixFuel — Finanze: Andamento
+// v20261230b — VENDITA IMPIANTI FOTOVOLTAICI nel conto economico: la commessa entra alla
+//              data di collaudo con il ricavo del contratto e i costi pattuiti dell'offerta
 // v20261230a — ricavi e acquisti leggono solo gli ordini confermati o consegnati,
 //              come le giacenze: prima un carico "in attesa" a fine periodo
 //              entrava negli acquisti ma non nelle rimanenze e creava una perdita finta
@@ -477,6 +479,31 @@ async function _cePagina(tab, campi, da, a, extra) {
 // Ora ricavi e acquisti leggono gli stessi stati delle giacenze.
 var CE_STATI = ['confermato', 'consegnato'];
 
+// v20261230b — IMPIANTI FOTOVOLTAICI VENDUTI (decisione di Rinaldo, 30/12/2026).
+// La commessa entra nel conto economico TUTTA INSIEME alla data di collaudo:
+// ricavo = imponibile del contratto, costi = costi pattuiti nell'offerta
+// (fornitura, commissione dell'agente anche se non ancora fatturata...).
+// Per data fattura non funzionava: il fornitore fattura in un trimestre e noi
+// al cliente in un altro. Un contratto senza collaudo o annullato resta fuori.
+// Funzione pura: { 'AAAA-MM-GG': { ricavi, costi, n } }.
+function _ceFvPerGiorno(contratti, costi) {
+  var costoPerOfferta = {};
+  (costi || []).forEach(function (x) {
+    if (!x.offerta_id) return;
+    costoPerOfferta[x.offerta_id] = (costoPerOfferta[x.offerta_id] || 0) + Number(x.imponibile || 0);
+  });
+  var out = {};
+  (contratti || []).forEach(function (c) {
+    if (!c.data_collaudo || c.stato === 'annullato') return;
+    var d = String(c.data_collaudo).slice(0, 10);
+    var g = out[d] || (out[d] = { ricavi: 0, costi: 0, n: 0 });
+    g.ricavi += Number(c.imponibile || 0);
+    g.costi += Number(costoPerOfferta[c.offerta_id] || 0);
+    g.n++;
+  });
+  return out;
+}
+
 async function _ceCaricaAnno(anno) {
   if (_ceCache[anno]) return _ceCache[anno];
   var da = anno + '-01-01', a = anno + '-12-31';
@@ -494,7 +521,12 @@ async function _ceCaricaAnno(anno) {
       function (q) { return q.order('data'); }),
     sb.from('stazione_prezzi').select('data,prodotto,prezzo_litro').gte('data', da).lte('data', a),
     sb.from('stazione_costi').select('data,prodotto,costo_litro').gte('data', da).lte('data', a),
+    // v20261230b — impianti fotovoltaici venduti: entrano alla data di collaudo
+    sb.from('fv_contratti').select('id,offerta_id,cliente_nome,imponibile,stato,data_collaudo')
+      .gte('data_collaudo', da).lte('data_collaudo', a),
+    sb.from('fv_offerte_costi').select('offerta_id,imponibile')
   ]);
+  var fvPerGiorno = _ceFvPerGiorno((r[6] && r[6].data) || [], (r[7] && r[7].data) || []);
 
   var allIng = r[0], allOrd = r[1];
   var pompeMap = {}; (r[2].data || []).forEach(function (p) { pompeMap[p.id] = p; });
@@ -540,7 +572,11 @@ async function _ceCaricaAnno(anno) {
     var pref = anno + '-' + String(m + 1).padStart(2, '0');
     var x = { ingLitri: 0, ingFatt: 0, ingMarg: 0, dettLitri: 0, dettInc: 0, dettCosto: 0,
               acquisti: 0, trasporti: 0, trasportiPropri: 0, litriPropri: 0,
-              litriAcq: 0, nOrdiniAcq: 0, senzaPrezzo: 0 };
+              litriAcq: 0, nOrdiniAcq: 0, senzaPrezzo: 0, fvRicavi: 0, fvCosti: 0, fvN: 0 };
+    Object.keys(fvPerGiorno).forEach(function (d) {
+      if (d.indexOf(pref) !== 0) return;
+      x.fvRicavi += fvPerGiorno[d].ricavi; x.fvCosti += fvPerGiorno[d].costi; x.fvN += fvPerGiorno[d].n;
+    });
     allIng.forEach(function (o) {
       if (String(o.data).indexOf(pref) !== 0) return;
       var l = Number(o.litri || 0);
@@ -587,8 +623,14 @@ async function _ceCaricaAnno(anno) {
   var giorni = {};
   var gNuovo = function (d) {
     return giorni[d] || (giorni[d] = { ingLitri: 0, ingFatt: 0, ingMarg: 0, dettLitri: 0, dettInc: 0, dettCosto: 0,
-      acquisti: 0, trasporti: 0, trasportiPropri: 0, litriPropri: 0, litriAcq: 0, nOrdiniAcq: 0 });
+      acquisti: 0, trasporti: 0, trasportiPropri: 0, litriPropri: 0, litriAcq: 0, nOrdiniAcq: 0,
+      fvRicavi: 0, fvCosti: 0, fvN: 0 });
   };
+  Object.keys(fvPerGiorno).forEach(function (d) {
+    if (d.slice(0, 4) !== String(anno)) return;
+    var g = gNuovo(d);
+    g.fvRicavi += fvPerGiorno[d].ricavi; g.fvCosti += fvPerGiorno[d].costi; g.fvN += fvPerGiorno[d].n;
+  });
   allIng.forEach(function (o) {
     var d = String(o.data).slice(0, 10); if (d.slice(0, 4) !== String(anno)) return;
     var g = gNuovo(d), l = Number(o.litri || 0);
@@ -622,7 +664,7 @@ async function _ceCalcola(q, anno) {
 
   var acc = { ingLitri: 0, ingFatt: 0, ingMarg: 0, dettLitri: 0, dettInc: 0, dettCosto: 0,
               acquisti: 0, trasporti: 0, trasportiPropri: 0, litriPropri: 0,
-              litriAcq: 0, nOrdiniAcq: 0 };
+              litriAcq: 0, nOrdiniAcq: 0, fvRicavi: 0, fvCosti: 0, fvN: 0 };
   var bud = {};
   var righeBud;
   var cache;
@@ -700,7 +742,11 @@ async function _ceCalcola(q, anno) {
   // valgono 42.162 (la differenza fra valore_produzione 19.106.559 e
   // fatturato 19.064.397) e senza di loro il risultato usciva basso.
   var altriRicavi = bud.altri_ricavi || 0;
-  var margineLordo = ricavi + altriRicavi - costoVenduto - acc.trasporti;
+  // v20261230b — VENDITA IMPIANTI FOTOVOLTAICI. I ricavi dei carburanti restano
+  // la base delle percentuali e del confronto con l'archivio; la commessa
+  // fotovoltaica entra nel margine lordo con due righe sue.
+  var fvMargine = acc.fvRicavi - acc.fvCosti;
+  var margineLordo = ricavi + altriRicavi - costoVenduto - acc.trasporti + fvMargine;
   var costiFissi = _CE_VOCI_BUDGET.reduce(function (a, v) { return a + (bud[v.id] || 0); }, 0);
   // v20260804e — i trasporti stanno nei COSTI DELLA PRODUZIONE, con il
   // codice 610143 del commercialista: incidono quindi sul primo margine,
@@ -718,6 +764,7 @@ async function _ceCalcola(q, anno) {
 
   return {
     imposte: imposte, utile: utile,
+    fvRicavi: acc.fvRicavi, fvCosti: acc.fvCosti, fvMargine: fvMargine, fvN: acc.fvN,
     periodo: per, anno: anno, q: q,
     ricaviIngrosso: acc.ingFatt, ricaviDettaglio: acc.dettInc, ricavi: ricavi,
     litriIngrosso: acc.ingLitri, litriDettaglio: acc.dettLitri,
@@ -785,12 +832,14 @@ function _ceVoci(d) {
   return [
     { cod: CE_CODICI.ricavi, l: 'Ricavi delle vendite', v: d.ricavi, tipo: 'reale' },
     { cod: '59', l: 'Altri ricavi e proventi', v: d.altriRicavi || 0, tipo: 'stima' },
+  ].concat(_ceVociFv(d, 'ricavi')).concat([
     // il dettaglio non si perde: chi legge deve vedere quanto e magazzino
     { cod: CE_CODICI.acquisti, l: 'Acquisti del periodo', v: -d.acquisti, tipo: 'reale', sotto: true },
     { l: 'Rimanenze iniziali' + (d.rimIniDaBilancio ? ' (da bilancio)' : ''), v: -d.rimIniziale, tipo: 'reale', sotto: true },
     { l: 'Rimanenze finali', v: d.rimFinale, tipo: 'reale', sotto: true },
     { cod: CE_CODICI.trasporti, l: 'Spese di trasporto (terzisti)', v: -d.trasporti, tipo: 'reale', sotto: true, dai: true },
     { l: 'Costo del venduto', v: -(d.costoVenduto + d.trasporti), tipo: 'reale' },
+  ]).concat(_ceVociFv(d, 'costi')).concat([
     { cod: 'R1', l: 'MARGINE LORDO COMMERCIALE', v: d.margineLordo, pct: true, banda: 1 },
     { cod: CE_CODICI.personale, l: 'Personale', v: -(d.budget.personale || 0), tipo: 'stima' },
     // v20260804c — SERVIZI COME NEL BILANCIO DEL COMMERCIALISTA.
@@ -810,7 +859,15 @@ function _ceVoci(d) {
     { cod: 'R4', l: 'RISULTATO ANTE IMPOSTE', v: d.risultato, pct: true, banda: 4 },
     { l: 'Imposte stimate (' + (CE_ALIQUOTA * 100).toFixed(1).replace('.', ',') + '%)', v: -d.imposte, tipo: 'stima' },
     { cod: '\u2605', l: 'UTILE NETTO STIMATO', v: d.utile, pct: true, banda: 5 }
-  ];
+  ]);
+}
+
+// Le due righe del fotovoltaico compaiono solo se nel periodo c'e' una commessa collaudata.
+function _ceVociFv(d, quale) {
+  if (!d.fvN) return [];
+  var quanti = d.fvN + (d.fvN === 1 ? ' impianto collaudato' : ' impianti collaudati');
+  if (quale === 'ricavi') return [{ cod: 'FV', l: 'Ricavi vendita impianti fotovoltaici \u00b7 ' + quanti, v: d.fvRicavi, tipo: 'reale' }];
+  return [{ cod: 'FV', l: 'Costi degli impianti fotovoltaici venduti', v: -d.fvCosti, tipo: 'reale' }];
 }
 
 function _ceBarra(d) {
@@ -845,6 +902,9 @@ function _ceNote(d) {
   h += 'Ricavi e acquisti contano solo gli ordini <strong>confermati o consegnati</strong>, gli stessi che muovono le giacenze: un ordine in attesa o programmato entra nel conto economico quando viene eseguito. Per il resto i ricavi sono calcolati come nella sezione <strong>Vendite</strong>. Acquisti come nel <strong>Report acquisti</strong>: solo il costo del prodotto, esclusi i prelievi dal nostro deposito. In <strong>610143</strong> ci sono i soli trasporti dei <strong>terzisti</strong>, che sono fatture vere: il trasporto coi mezzi propri e una tariffa figurata e il suo costo reale e gia dentro carburante, manutenzione e personale, quindi metterlo anche qui lo conterebbe due volte. '
      + 'Rimanenze dal sistema di carico e scarico riconciliato con DAS e registro, valorizzate al costo medio del giorno. '
      + 'Le voci in <span style="color:' + C_CE.ambra + '">ambra</span> vengono dal budget annuale, non dai movimenti.';
+  if (d.fvN) {
+    h += '<br>Gli <strong>impianti fotovoltaici venduti</strong> entrano alla data di collaudo: ricavo del contratto e costi pattuiti nell\'offerta, commissione dell\'agente compresa anche se non ancora fatturata. Le percentuali restano calcolate sui ricavi dei carburanti.';
+  }
   if (d.senzaPrezzo > 0) {
     h += '<br><span style="color:' + C_CE.ambra + '">' + _andNum(d.senzaPrezzo) + ' litri erogati in stazione senza prezzo del giorno: non sono nei ricavi.</span>';
   }
@@ -1040,6 +1100,10 @@ function ceStampa() {
   doc += riga('Rimanenze finali', d.rimFinale, { indenta: true });
   doc += riga('610143 Spese di trasporto', -d.trasporti, { indenta: true });
   doc += riga('Costo del venduto', -(d.costoVenduto + d.trasporti), { forte: true });
+  if (d.fvN) {
+    doc += riga('Ricavi vendita impianti fotovoltaici', d.fvRicavi, { indenta: true });
+    doc += riga('Costi degli impianti fotovoltaici venduti', -d.fvCosti, { indenta: true });
+  }
   doc += riga('MARGINE LORDO', d.margineLordo, { forte: true });
   doc += riga('Personale', -(d.budget.personale || 0), { indenta: true, stima: true });
   doc += riga('Servizi', -(d.budget.servizi || 0), { indenta: true, stima: true });
@@ -1470,7 +1534,7 @@ function _cfrHtml(d, bil, anno, sto, perPrec) {
   }
 
   // margine al netto di TUTTI i trasporti, la stessa base dell'archivio
-  var margNetto = d.margineLordo - d.trasportiPropri;
+  var margNetto = d.margineLordo - d.trasportiPropri - (d.fvMargine || 0);   // l'archivio ha solo i carburanti
   var stoVero = !!sto && !sto.parziale;   // mesi presi a meta: ripartiti, quindi "stima"
   var righe = bil ? [
     { cod: CE_CODICI.ricavi, l: 'VALORE DELLA PRODUZIONE', a: d.ricavi,
