@@ -1,4 +1,6 @@
 // PhoenixFuel — Estratto conto fornitore
+// v20261230a — numero gia usato: la finestra di aggancio mostra i conti e
+//              aggiorna l'importo della fattura esistente (pf-debito-fornitori)
 // v20260820a — interruttore OIL / NON OIL: menu, schede della panoramica e
 //              pillole mostrano una tipologia per volta, cosi fidi ed
 //              esposizioni dei due mondi non si sommano piu
@@ -1209,9 +1211,9 @@ async function ecfNumeraFattura(fatturaId) {
       var esistente = await pfFatturaConNumero(f.fornitore_id || null, _ecfSel.nome, n);
       if (esistente && esistente.id !== fatturaId) {
         var idsMove = (f.ordini || []).map(function (o) { return o.id; });
-        var okM = await pfChiediAggancioFattura(esistente, idsMove.length, fmtE);
+        var okM = await pfChiediAggancioFattura(esistente, idsMove, fmtE, { pagatoInArrivo: Number(f.pagato || 0) });
         if (!okM) { toast('Operazione annullata'); return; }
-        if (idsMove.length) await pfAgganciaOrdiniAFattura(esistente.id, idsMove);
+        await pfAgganciaOrdiniAFattura(esistente.id, idsMove, okM);
         // il contenitore resta senza ordini: via, altrimenti sporca gli elenchi
         var pagRes = await sb.from('pagamenti_fornitori').select('id').eq('fattura_ricevuta_id', fatturaId);
         if ((pagRes.data || []).length) {
@@ -1220,7 +1222,7 @@ async function ecfNumeraFattura(fatturaId) {
         await sb.from('fatture_ricevute').delete().eq('id', fatturaId);
         pfDebitoInvalida();
         if (typeof _auditLog === 'function') _auditLog('fusione_fattura', 'fatture_ricevute', _ecfSel.nome + ' · ' + idsMove.length + ' ordini spostati sulla fattura ' + n);
-        toast('✓ Uniti alla fattura ' + n + ': ' + idsMove.length + (idsMove.length === 1 ? ' ordine' : ' ordini'));
+        toast('✓ Uniti alla fattura ' + n + ': ' + idsMove.length + (idsMove.length === 1 ? ' ordine' : ' ordini') + (okM && okM.importo ? ' · importo fattura ' + fmtE(okM.importo) : ''));
         await _ecfCarica();
         _ecfRender();
         if (typeof _rfRenderTab === 'function' && document.getElementById('rf-body')) _rfRenderTab();

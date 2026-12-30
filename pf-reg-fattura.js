@@ -1,4 +1,6 @@
 // ═══════════════════════════════════════════════════════════════════
+// v20261230a — numero gia usato: la finestra di aggancio mostra i conti e
+//              aggiorna l'importo della fattura esistente (pf-debito-fornitori)
 // v20260803c — le funzioni prodotto/destinazione portate a livello di file:
 //              dentro pfRfTabella non erano viste dalla modale e il pulsante
 //              "Registra fattura" non faceva niente
@@ -562,15 +564,15 @@ async function pfRfSalva() {
       var esistente = await pfFatturaConNumero(c.fornitore.id || null, c.fornitore.nome, num);
       if (esistente) {
         var idsE = S.ordini.map(function (o) { return o.id; });
-        var ok = await pfChiediAggancioFattura(esistente, idsE.length, _rfE);
+        var ok = await pfChiediAggancioFattura(esistente, idsE, _rfE);
         if (!ok) {
           if (typeof toast === 'function') toast('Operazione annullata');
           if (btn) { btn.disabled = false; btn.textContent = 'Salva fattura'; btn.style.opacity = '1'; }
           return;
         }
-        await pfAgganciaOrdiniAFattura(esistente.id, idsE);
+        await pfAgganciaOrdiniAFattura(esistente.id, idsE, ok);
         if (typeof _auditLog === 'function') _auditLog('aggancio_fattura', 'ordini', c.fornitore.nome + ' fattura ' + num + ' · +' + idsE.length + ' ordini');
-        if (typeof toast === 'function') toast('✓ ' + idsE.length + (idsE.length === 1 ? ' ordine agganciato' : ' ordini agganciati') + ' alla fattura ' + num);
+        if (typeof toast === 'function') toast('✓ ' + idsE.length + (idsE.length === 1 ? ' ordine agganciato' : ' ordini agganciati') + ' alla fattura ' + num + (ok && ok.importo ? ' · importo fattura ' + _rfE(ok.importo) : ''));
         _rfMod = null;
         _rfSvuota(c.sel);
         if (typeof chiudiModalePermessi === 'function') chiudiModalePermessi();

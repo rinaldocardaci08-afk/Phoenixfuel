@@ -1,4 +1,9 @@
 // ═══════════════════════════════════════════════════════════════════════════
+// v20261230a — INCASSO FATTURE FOTOVOLTAICO: in "+ Entrata" la ricerca cliente trova anche i
+//   contratti fotovoltaico (☀️); si spuntano le fatture del contratto e l'incasso nasce gia'
+//   collegato a contratto e fattura, una riga per fattura. Corretto anche il filtro delle
+//   causali per verso: si leggevano solo id e nome, quindi in Entrata il riquadro del ramo
+//   fotovoltaico non compariva mai e in Uscita comparivano anche le causali di incasso.
 // v20261009b — ✏️ MODIFICA di un movimento del ramo fotovoltaico: compare anche l'IVA %
 //   e al salvataggio l'IMPONIBILE si ricalcola dal nuovo importo. Prima cambiando l'importo
 //   l'imponibile restava quello vecchio e la pagina Investimenti mostrava il valore sbagliato.
@@ -894,7 +899,7 @@ async function _fgApriModale(iso, tipo, preset) {
   // Causali investimento + impianti + voci (solo per le uscite, lettura unica)
   if (!_fgInvCausali) {
     try {
-      var rc = await sb.from('causali_investimento').select('id,nome').eq('attiva', true).order('nome');
+      var rc = await sb.from('causali_investimento').select('id,nome,tipo,ambito').eq('attiva', true).order('nome');
       _fgInvCausali = rc.data || [];
       var ri = await sb.from('investimenti_impianti').select('id,nome,causale_id,stato').order('nome');
       _fgInvImpianti = ri.data || [];
@@ -1139,6 +1144,8 @@ function _fgRenderModoScadenza() {
 function _fgCambiaModo(letterId) {
   _fgModale.modo = letterId;
   _fgModale.contraenteSelezionato = null;
+  _fgModale.fvContratto = null;
+  _fgModale.fvSit = null;
   _fgModale.fattureTrovate = [];
   _fgModale.ordiniTrovati = [];
   _fgModale.fattureRicevuteTrovate = [];
@@ -1204,14 +1211,24 @@ async function _fgCercaContraente() {
 
   if (m.tipo === 'entrata') {
     // Cerco tra clienti
-    var resC = await sb.from('clienti').select('id,nome').ilike('nome', '%' + q + '%').limit(8);
-    var clienti = resC.data || [];
-    if (clienti.length === 0) {
+    // v20261230a — insieme ai clienti dei carburanti si cercano i contratti del
+    // fotovoltaico: le loro fatture stanno nel contratto, non in fatture_emesse.
+    var resCF = await Promise.all([
+      sb.from('clienti').select('id,nome').ilike('nome', '%' + q + '%').limit(8),
+      sb.from('fv_contratti').select('id,numero,anno,cliente_nome,imponibile,aliquota_iva,stato,fatture').ilike('cliente_nome', '%' + q + '%').limit(8)
+    ]);
+    var clienti = resCF[0].data || [];
+    var contrFv = (resCF[1].data || []).filter(function (x) { return x.stato !== 'annullato'; });
+    _fgModale.fvContrattiTrovati = contrFv;
+    if (clienti.length === 0 && contrFv.length === 0) {
       html = '<div style="font-size:11px;color:var(--text-muted);padding:6px;font-style:italic">Nessun cliente trovato</div>';
     } else {
       html = '<div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">Risultati (click per selezionare):</div>';
       clienti.forEach(function(c) {
         html += '<div onclick="_fgSelezionaContraente(\'' + esc(c.id) + '\',\'' + esc(c.nome).replace(/'/g, "\\'") + '\',\'cliente\')" style="padding:6px 10px;border:0.5px solid var(--border);border-radius:4px;margin-bottom:3px;cursor:pointer;font-size:12px" onmouseover="this.style.background=\'#E6F1FB\'" onmouseout="this.style.background=\'transparent\'">' + esc(c.nome) + '</div>';
+      });
+      contrFv.forEach(function (c) {
+        html += '<div onclick="_fgSelezionaContrattoFv(\'' + esc(c.id) + '\')" style="padding:6px 10px;border:0.5px solid #BA7517;border-left:3px solid #BA7517;border-radius:4px;margin-bottom:3px;cursor:pointer;font-size:12px;background:#FFF7E0" onmouseover="this.style.background=\'#FAEEDA\'" onmouseout="this.style.background=\'#FFF7E0\'">☀️ ' + esc(c.cliente_nome || '') + ' <span style="font-size:10.5px;color:#854F0B;font-weight:600">· Fotovoltaico · ' + esc(_fgFvEtContratto(c)) + '</span></div>';
       });
     }
   } else {
@@ -1275,6 +1292,8 @@ async function _fgSelezionaContraente(id, nome, tipo) {
 function _fgRisetContraente() {
   _fgModale.contraenteSelezionato = null;
   _fgModale.importoAuto = false;
+  _fgModale.fvContratto = null;
+  _fgModale.fvSit = null;
   _fgModale.fattureTrovate = [];
   _fgModale.ordiniTrovati = [];
   _fgModale.imputazioni = {};
@@ -1606,6 +1625,252 @@ function _fgRidisegnaFattureRicevute() {
 }
 
 
+// ════════════════════════════════════════════════════════════════════════
+// v20261230a · INCASSO DI UNA FATTURA FOTOVOLTAICO DAL FOGLIO GIORNALE
+// ════════════════════════════════════════════════════════════════════════
+// Le fatture ai clienti del fotovoltaico stanno nel contratto
+// (fv_contratti.fatture), non fra le fatture dei carburanti: "Cerca fattura
+// cliente" non le trovava e l'incasso non si poteva richiamare.
+// Ora la ricerca cliente trova anche i contratti fotovoltaico (☀️). Scelto il
+// contratto si vedono le sue fatture con incassato e residuo; alla conferma
+// nasce UN MOVIMENTO PER OGNI FATTURA spuntata, gia' collegato al contratto
+// (fv_contratto_id) e alla fattura (investimento_fattura), con la causale di
+// incasso del ramo vendite. Nella scheda del contratto incassi e saldo si
+// aggiornano da soli: stessi campi che prima si compilavano a mano da li'.
+var _FG_FV_ACC = '__acconto';
+
+function _fgFvR2(v) { return Math.round(Number(v || 0) * 100) / 100; }
+
+// Fatture scritte nel contratto, con il totale IVA compresa (stessa lettura
+// di _fvFattDi in pf-fotovoltaico.js).
+function _fgFvFattureDi(c) {
+  var f = c && c.fatture;
+  if (typeof f === 'string') { try { f = JSON.parse(f); } catch (e) { f = null; } }
+  f = Array.isArray(f) ? f : [];
+  return f.map(function (y) {
+    var imp = Number(y.imponibile || 0), al = y.aliq != null ? Number(y.aliq) : 0;
+    return { id: y.id, num: y.num || '', data: y.data || '', imponibile: imp, aliq: al,
+             totale: _fgFvR2(imp * (1 + al / 100)) };
+  }).sort(function (a, b) { return String(a.data || '9999').localeCompare(String(b.data || '9999')); });
+}
+
+// Situazione del contratto: per ogni fattura incassato e residuo, piu' gli
+// incassi non legati a una fattura. Funzione pura.
+function _fgFvSituazione(c, movs) {
+  var fatt = _fgFvFattureDi(c), ids = {}, perF = {}, senza = 0, tot = 0;
+  fatt.forEach(function (f) { ids[f.id] = true; });
+  (movs || []).forEach(function (m) {
+    var v = Number(m.importo || 0);
+    tot += v;
+    if (m.investimento_fattura && ids[m.investimento_fattura]) perF[m.investimento_fattura] = (perF[m.investimento_fattura] || 0) + v;
+    else senza += v;
+  });
+  fatt.forEach(function (f) {
+    f.incassato = _fgFvR2(perF[f.id] || 0);
+    f.residuo = _fgFvR2(f.totale - f.incassato);
+  });
+  var totContratto = _fgFvR2(Number(c.imponibile || 0) * (1 + Number(c.aliquota_iva || 0) / 100));
+  return { fatture: fatt, totContratto: totContratto, incassato: _fgFvR2(tot),
+           senzaFattura: _fgFvR2(senza), residuoContratto: _fgFvR2(totContratto - tot) };
+}
+
+function _fgFvEtContratto(c) {
+  return 'contratto n. ' + (c.numero != null ? c.numero : '?') + '/' + (c.anno || '');
+}
+
+// Righe da scrivere in foglio_giornale_movimenti: una per fattura spuntata
+// (o per l'acconto senza fattura). Funzione pura.
+function _fgFvRigheMovimento(c, sit, imputazioni, base) {
+  var righe = [];
+  Object.keys(imputazioni || {}).forEach(function (k) {
+    if (k.indexOf('fv:') !== 0) return;
+    var v = _fgFvR2(imputazioni[k]);
+    if (!(v > 0)) return;
+    var fid = k.substring(3);
+    var f = fid === _FG_FV_ACC ? null : (sit.fatture || []).filter(function (x) { return x.id === fid; })[0];
+    if (fid !== _FG_FV_ACC && !f) return;
+    var aliq = f ? Number(f.aliq || 0) : Number(c.aliquota_iva || 0);
+    var descr = (c.cliente_nome || 'Cliente fotovoltaico') + ' — '
+      + (f ? 'fatt. n. ' + (f.num || '?') + (f.data ? ' del ' + _fgFmtData(f.data) : '')
+           : 'acconto ' + _fgFvEtContratto(c));
+    righe.push({
+      data: base.data, tipo: 'entrata', importo: v, descrizione: descr,
+      banca_id: base.banca_id || null, cassa_tipo: base.cassa_tipo || null,
+      metodo: base.metodo, origine: 'manuale', note: null,
+      causale_investimento_id: base.causaleId,
+      investimento_impianto_id: null, investimento_voce_id: null,
+      aliquota_iva: aliq, imponibile: _fgFvR2(v / (1 + aliq / 100)),
+      nota_imputazione: descr,
+      fv_contratto_id: c.id,
+      investimento_fattura: f ? f.id : null
+    });
+  });
+  return righe;
+}
+
+// Causale di incasso del ramo vendite (oggi "Incassi vendita impianti fotovoltaici").
+function _fgFvCausaleIncasso() {
+  return (_fgInvCausali || []).filter(function (x) {
+    return x.tipo === 'incasso' && (x.ambito || 'investimenti') === 'vendite';
+  })[0] || null;
+}
+
+async function _fgSelezionaContrattoFv(id) {
+  var c = (_fgModale.fvContrattiTrovati || []).filter(function (x) { return x.id === id; })[0];
+  if (!c) return;
+  _fgModale.contraenteSelezionato = { id: c.id, nome: c.cliente_nome, tipo: 'fv' };
+  _fgModale.fvContratto = c;
+  _fgModale.imputazioni = {};
+  _fgModale.importoAuto = false;
+  document.getElementById('fg-risultati-cerca').innerHTML = '<div style="background:#FFF7E0;border-left:3px solid #BA7517;padding:8px 12px;border-radius:0 4px 4px 0;font-size:12px;display:flex;justify-content:space-between;align-items:center;gap:8px"><span>☀️ <strong>Fotovoltaico:</strong> ' + esc(c.cliente_nome || '') + ' · ' + esc(_fgFvEtContratto(c)) + '</span><button onclick="_fgRisetContraente()" style="background:transparent;border:0.5px solid var(--border);border-radius:4px;font-size:10px;padding:2px 8px;cursor:pointer">Cambia</button></div>';
+  var elFatt = document.getElementById('fg-fatture-trovate');
+  elFatt.innerHTML = '<div style="font-size:11px;color:var(--text-muted);padding:6px">Caricamento fatture del contratto...</div>';
+  var r = await sb.from('foglio_giornale_movimenti').select('id,importo,investimento_fattura')
+    .eq('fv_contratto_id', c.id).eq('tipo', 'entrata');
+  if (r.error) {
+    elFatt.innerHTML = '<div style="font-size:12px;color:#A32D2D;padding:8px">Errore nella lettura degli incassi: ' + esc(r.error.message) + '</div>';
+    return;
+  }
+  _fgModale.fvSit = _fgFvSituazione(c, r.data || []);
+  elFatt.innerHTML = _fgRenderListaFattureFv();
+  _fgAggiornaStatusModale();
+}
+
+function _fgRenderListaFattureFv() {
+  var c = _fgModale.fvContratto, s = _fgModale.fvSit;
+  if (!c || !s) return '';
+  var td = 'padding:5px 6px', mono = ';font-family:var(--font-mono)';
+  var html = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:10px;flex-wrap:wrap">';
+  html += '<div style="font-size:11px;color:var(--text-muted)">Contratto ' + _fgFmtImporto(s.totContratto) + ' € · incassato '
+        + _fgFmtImporto(s.incassato) + ' € · <strong style="color:' + (s.residuoContratto > 0.005 ? '#BA7517' : '#27500A') + '">da incassare '
+        + _fgFmtImporto(Math.max(0, s.residuoContratto)) + ' €</strong></div>';
+  html += '<div id="fg-da-assegnare" style="font-size:11px"></div></div>';
+
+  html += '<table style="width:100%;font-size:11px;border-collapse:collapse">';
+  html += '<thead><tr style="background:var(--bg)"><th style="width:26px;' + td + '"></th>'
+        + '<th style="text-align:left;' + td + '">Fattura</th><th style="text-align:left;' + td + '">Data</th>'
+        + '<th style="text-align:right;' + td + '">Totale</th><th style="text-align:right;' + td + '">Incassato</th>'
+        + '<th style="text-align:right;' + td + '">Residuo</th><th style="text-align:right;' + td + '">Imputa €</th></tr></thead><tbody>';
+
+  function riga(key, cells, residuo) {
+    var imp = _fgModale.imputazioni['fv:' + key];
+    imp = (imp == null) ? '' : imp;
+    var nota = '';
+    if (residuo != null && imp !== '' && Number(imp) > 0) {
+      if (Number(imp) > residuo + 0.005) nota = '<div style="font-size:9px;margin-top:2px;color:#A32D2D">oltre il residuo della fattura</div>';
+      else if (Number(imp) < residuo - 0.005) nota = '<div style="font-size:9px;margin-top:2px;color:#BA7517">acconto · restano ' + _fgFmtImporto(residuo - Number(imp)) + '</div>';
+      else nota = '<div style="font-size:9px;margin-top:2px;color:#27500A">saldo</div>';
+    }
+    return '<tr style="border-bottom:0.5px solid var(--border)">'
+      + '<td style="' + td + ';text-align:center"><input type="checkbox" ' + (imp !== '' && Number(imp) > 0 ? 'checked' : '')
+      + ' onchange="_fgFlagFatturaFv(\'' + key + '\',this.checked)" style="cursor:pointer"/></td>' + cells
+      + '<td style="' + td + ';text-align:right"><input type="number" step="0.01" min="0" value="' + imp + '" placeholder="0,00" '
+      + 'onchange="_fgImputaFatturaFv(\'' + key + '\',this.value)" '
+      + 'style="width:90px;font-family:var(--font-mono);font-size:11px;padding:3px 6px;border:0.5px solid var(--border);border-radius:3px;text-align:right"/>' + nota + '</td></tr>';
+  }
+
+  s.fatture.forEach(function (f) {
+    html += riga(esc(f.id),
+      '<td style="' + td + mono + ';font-weight:500">' + esc(f.num || '?') + '</td>'
+      + '<td style="' + td + '">' + _fgFmtData(f.data) + '</td>'
+      + '<td style="' + td + ';text-align:right' + mono + '">' + _fgFmtImporto(f.totale) + '</td>'
+      + '<td style="' + td + ';text-align:right' + mono + ';color:#185FA5">' + _fgFmtImporto(f.incassato) + '</td>'
+      + '<td style="' + td + ';text-align:right' + mono + ';color:#BA7517;font-weight:500">' + _fgFmtImporto(f.residuo) + '</td>',
+      f.residuo);
+  });
+  html += riga(_FG_FV_ACC,
+    '<td colspan="5" style="' + td + ';color:var(--text-muted)">Acconto senza fattura — si lega alla fattura dopo, dalla scheda del contratto'
+    + (s.senzaFattura > 0.005 ? ' (già ' + _fgFmtImporto(s.senzaFattura) + ' € senza fattura)' : '') + '</td>', null);
+  html += '</tbody></table>';
+  if (!s.fatture.length) {
+    html += '<div style="font-size:11px;color:#854F0B;margin-top:6px">Su questo contratto non c\'è ancora nessuna fattura: si inserisce in Fotovoltaico → Vendita a clienti → scheda del contratto → Fatture e incassi cliente.</div>';
+  }
+  html += '<div style="font-size:10.5px;color:var(--text-muted);margin-top:6px">Ogni riga spuntata diventa una riga del foglio giornale, già collegata al contratto e alla fattura.</div>';
+  return html;
+}
+
+function _fgRidisegnaFattureFv() {
+  var el = document.getElementById('fg-fatture-trovate');
+  if (el) el.innerHTML = _fgRenderListaFattureFv();
+  _fgAggiornaStatusModale();
+}
+
+function _fgImputaFatturaFv(key, val) {
+  var v = _fgFvR2(parseFloat(val) || 0);
+  if (v <= 0) delete _fgModale.imputazioni['fv:' + key];
+  else _fgModale.imputazioni['fv:' + key] = v;
+  _fgModale.importoAuto = false;
+  _fgRidisegnaFattureFv();
+}
+
+// Spunta: con l'Importo vuoto prende tutto il residuo della fattura e alza
+// l'Importo; con l'Importo gia' scritto imputa quel che resta da assegnare.
+function _fgFlagFatturaFv(key, checked) {
+  var chiave = 'fv:' + key;
+  var elImp = document.getElementById('fg-mod-importo');
+  var importoTop = elImp ? (parseFloat(elImp.value) || 0) : 0;
+  if (!checked) {
+    delete _fgModale.imputazioni[chiave];
+    if (_fgModale.importoAuto && elImp) { var sm = _fgSommaImputazioni(); elImp.value = sm > 0 ? sm.toFixed(2) : ''; }
+    _fgRidisegnaFattureFv();
+    return;
+  }
+  var f = ((_fgModale.fvSit || {}).fatture || []).filter(function (x) { return x.id === key; })[0];
+  var residuo = f ? Math.max(0, f.residuo) : null;      // acconto: nessun residuo proprio
+  if (importoTop <= 0 || _fgModale.importoAuto) {
+    if (residuo == null || residuo <= 0.005) {
+      if (typeof toast === 'function') toast(residuo == null ? 'Scrivi prima l\'importo incassato, poi spunta l\'acconto' : 'Fattura già incassata per intero: scrivi l\'importo a mano se serve');
+      _fgRidisegnaFattureFv();
+      return;
+    }
+    _fgModale.imputazioni[chiave] = _fgFvR2(residuo);
+    _fgModale.importoAuto = true;
+    if (elImp) elImp.value = _fgSommaImputazioni().toFixed(2);
+  } else {
+    var resta = _fgDaAssegnare();
+    if (resta <= 0.005) {
+      if (typeof toast === 'function') toast('Importo già assegnato tutto: libera qualche riga o alza l\'importo');
+      _fgRidisegnaFattureFv();
+      return;
+    }
+    _fgModale.imputazioni[chiave] = _fgFvR2(residuo == null || residuo <= 0.005 ? resta : Math.min(residuo, resta));
+  }
+  _fgRidisegnaFattureFv();
+}
+
+async function _fgConfermaIncassoFv(importo, banca_id, cassa_tipo, metodo) {
+  var m = _fgModale, c = m.fvContratto, s = m.fvSit;
+  if (!c || !s) { alert('⚠ Scegli di nuovo il contratto fotovoltaico'); return; }
+  var cau = _fgFvCausaleIncasso();
+  if (!cau) { alert('⚠ Manca la causale di incasso del ramo vendite fotovoltaico (tipo "incasso", ambito "vendite"). Va creata in Fotovoltaico prima di registrare.'); return; }
+  var righe = _fgFvRigheMovimento(c, s, m.imputazioni, {
+    data: m.data, banca_id: banca_id, cassa_tipo: cassa_tipo, metodo: metodo, causaleId: cau.id
+  });
+  if (!righe.length) { alert('⚠ Spunta almeno una fattura (o l\'acconto senza fattura) e indica quanto imputare.'); return; }
+  var tot = _fgFvR2(righe.reduce(function (a, r) { return a + r.importo; }, 0));
+  if (Math.abs(tot - importo) > 0.01) {
+    alert('⚠ La somma imputata (' + _fgFmtImporto(tot) + ' €) non coincide con l\'importo (' + _fgFmtImporto(importo) + ' €).\n\nOgni riga diventa un movimento: assegna tutto l\'importo. Quel che non riguarda una fattura mettilo su "Acconto senza fattura".');
+    return;
+  }
+  var oltre = righe.filter(function (r) {
+    var f = s.fatture.filter(function (x) { return x.id === r.investimento_fattura; })[0];
+    return f && r.importo > Math.max(0, f.residuo) + 0.005;
+  });
+  if (oltre.length && !confirm('⚠ Su ' + oltre.length + (oltre.length === 1 ? ' fattura imputi' : ' fatture imputi') + ' più del residuo. Registro lo stesso?')) return;
+
+  var ins = await sb.from('foglio_giornale_movimenti').insert(righe).select('id');
+  if (ins.error) { alert('Errore inserimento: ' + ins.error.message); console.error(ins.error); return; }
+
+  if (typeof _auditLog === 'function') {
+    _auditLog('foglio_giornale', 'foglio_giornale_movimenti', 'incasso fotovoltaico ' + _fgFmtImporto(tot) + ' € · ' + (c.cliente_nome || '') + ' · ' + righe.length + (righe.length === 1 ? ' riga' : ' righe'));
+  }
+  toast('✅ Incasso fotovoltaico di € ' + _fgFmtImporto(tot) + ' registrato' + (righe.length > 1 ? ' in ' + righe.length + ' righe' : ''));
+  _fgChiudiModale();
+  caricaFoglioGiornale();
+  if (typeof _fgFullscreenGiornoIso !== 'undefined' && _fgFullscreenGiornoIso) _fgRenderFullscreen();
+}
+
+
 function _fgAggiornaStatusModale() {
   // v20260819a — contatore "da assegnare" sopra l'elenco fatture: scala a
   // ogni riga assegnata, cosi si vede sempre quanto manca senza fare i
@@ -1818,6 +2083,12 @@ async function _fgConfermaMovimento() {
   var banca_id = null, cassa_tipo = null;
   if (conto.indexOf('banca:') === 0) banca_id = conto.substring(6);
   else if (conto.indexOf('cassa:') === 0) cassa_tipo = conto.substring(6);
+
+  // v20261230a — incasso di un contratto fotovoltaico scelto dalla ricerca cliente
+  if (!m.invCausale && m.tipo === 'entrata' && m.modo !== 'B' && m.contraenteSelezionato && m.contraenteSelezionato.tipo === 'fv') {
+    await _fgConfermaIncassoFv(importo, banca_id, cassa_tipo, metodo);
+    return;
+  }
 
   // Costruisci descrizione + verifica imputazioni in base al modo
   var descrizione = '';

@@ -1,3 +1,5 @@
+// v20261230a — numero gia usato: la finestra di aggancio mostra i conti e
+//              aggiorna l'importo della fattura esistente (pf-debito-fornitori)
 // ╔══════════════════════════════════════════════════════════════════╗
 // ║  pf-scadenzario-fornitori.js — Scadenzario Fornitori PhoenixFuel ║
 // ║                                                                  ║
@@ -806,13 +808,13 @@ async function _sfSalvaFattura() {
     if (typeof pfFatturaConNumero === 'function') {
       var esistenteSf = await pfFatturaConNumero(fornitoreId, _sfModaleCtx.fornitoreNome, numero);
       if (esistenteSf) {
-        var okSf = await pfChiediAggancioFattura(esistenteSf, _sfModaleCtx.ordiniIds.length, _sfFmtE);
+        var okSf = await pfChiediAggancioFattura(esistenteSf, _sfModaleCtx.ordiniIds, _sfFmtE);
         if (!okSf) {
           if (btn) { btn.disabled = false; btn.textContent = 'Salva fattura'; btn.style.opacity = '1'; }
           return;
         }
-        await pfAgganciaOrdiniAFattura(esistenteSf.id, _sfModaleCtx.ordiniIds);
-        if (typeof toast === 'function') toast('✓ ' + _sfModaleCtx.ordiniIds.length + ' ordini agganciati alla fattura ' + numero);
+        await pfAgganciaOrdiniAFattura(esistenteSf.id, _sfModaleCtx.ordiniIds, okSf);
+        if (typeof toast === 'function') toast('✓ ' + _sfModaleCtx.ordiniIds.length + ' ordini agganciati alla fattura ' + numero + (okSf && okSf.importo ? ' · importo fattura ' + _sfFmtE(okSf.importo) : ''));
         _sfChiudiModale();
         await caricaScadenzarioFornitori();
         return;
