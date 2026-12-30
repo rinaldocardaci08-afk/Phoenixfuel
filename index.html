@@ -2052,25 +2052,17 @@
 
         <!-- CORRISPETTIVI & VERSAMENTI BANCARI -->
         <div class="stz-panel" id="stz-corrispettivi" style="display:none">
-          <div id="corr-riepilogo"></div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+            <button id="corr-btn-periodo" onclick="corrApriPeriodo()" title="Cambia il periodo" style="font-size:14px;font-weight:700;padding:10px 16px;border:1.5px solid #378ADD;border-radius:10px;background:#E6F1FB;color:#0C447C;cursor:pointer">📅 Periodo: anno in corso ▾</button>
+            <button class="btn-primary corr-tab active" data-tab="corr-tab-riepilogo" onclick="corrVaiTab(this.dataset.tab)" style="font-size:12px;padding:8px 14px">📊 Riepilogo periodo</button>
+            <button class="btn-primary corr-tab" data-tab="corr-tab-giorni" onclick="corrVaiTab(this.dataset.tab)" style="font-size:12px;padding:8px 14px;background:var(--bg);color:var(--text);border:0.5px solid var(--border)">💰 Corrispettivi e versamenti</button>
+            <button class="btn-primary corr-tab" data-tab="corr-tab-storico" onclick="corrVaiTab(this.dataset.tab)" style="font-size:12px;padding:8px 14px;background:var(--bg);color:var(--text);border:0.5px solid var(--border)">🏦 Storico versamenti</button>
+            <button class="btn-primary" onclick="_corrStampaPDF()" style="font-size:12px;padding:7px 14px;background:#1a1a18;color:#FAC775;margin-left:auto">📄 Corrispettivi PDF</button>
+          </div>
+          <div id="corr-tab-riepilogo"><div id="corr-riepilogo"><div class="loading">Caricamento...</div></div></div>
+          <div id="corr-tab-giorni" style="display:none">
           <div class="card">
-            <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-              <span>Corrispettivi & versamenti bancari</span>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <select id="corr-anno" onchange="corrCambiaPeriodo('mese')" style="font-size:12px;padding:6px 10px;border:0.5px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text)"></select>
-                <select id="corr-mese" onchange="corrCambiaPeriodo('mese')" style="font-size:12px;padding:6px 10px;border:0.5px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text)">
-                  <option value="">Tutto l'anno</option>
-                  <option value="01">Gen</option><option value="02">Feb</option><option value="03">Mar</option>
-                  <option value="04">Apr</option><option value="05">Mag</option><option value="06">Giu</option>
-                  <option value="07">Lug</option><option value="08">Ago</option><option value="09">Set</option>
-                  <option value="10">Ott</option><option value="11">Nov</option><option value="12">Dic</option>
-                </select>
-                <input type="date" id="corr-da" data-nav="day" title="Da" onchange="corrCambiaPeriodo('date')" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text)" />
-                <input type="date" id="corr-a" data-nav="day" title="A" onchange="corrCambiaPeriodo('date')" style="font-size:12px;padding:6px 8px;border:0.5px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text)" />
-                <button onclick="corrAnnoInCorso()" title="Torna all'anno in corso" style="font-size:12px;padding:7px 12px;border:0.5px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);cursor:pointer">↺ Anno in corso</button>
-                <button class="btn-primary" onclick="_corrStampaPDF()" style="font-size:12px;padding:7px 14px;background:#1a1a18;color:#FAC775">📄 Corrispettivi PDF</button>
-              </div>
-            </div>
+            <div class="card-title">Corrispettivi e versamenti bancari — spunta i giorni per registrare un versamento</div>
             <div style="overflow-x:auto">
               <table style="font-size:11px;white-space:nowrap">
                 <thead><tr style="background:#1a1a18;color:#e8e8e5">
@@ -2092,13 +2084,6 @@
                 <tbody id="corr-tabella"><tr><td colspan="14" class="loading" style="padding:16px">Caricamento...</td></tr></tbody>
               </table>
             </div>
-          </div>
-
-          <!-- Card riassuntive -->
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:12px">
-            <div id="corr-carte-pct" style="background:var(--bg-card);padding:10px 14px;border-radius:8px"></div>
-            <div id="corr-cont-pct" style="background:var(--bg-card);padding:10px 14px;border-radius:8px"></div>
-            <div id="corr-vers-banca" style="background:var(--bg-card);padding:10px 14px;border-radius:8px"></div>
           </div>
 
           <!-- Registra versamento (appare quando selezioni giorni) -->
@@ -2147,16 +2132,17 @@
               <span id="corr-reg-diff" style="font-size:11px;color:var(--text-muted)"></span>
             </div>
           </div>
-          <!-- Storico versamenti bancari -->
-          <div class="card" style="margin-top:16px">
-            <div class="card-title">🏦 Storico versamenti bancari</div>
+          </div>
+          <div id="corr-tab-storico" style="display:none">
+          <div class="card">
+            <div class="card-title">🏦 Storico versamenti bancari <span id="corr-storico-periodo" style="font-size:12px;font-weight:400;color:var(--text-muted)"></span></div>
             <div style="overflow-x:auto">
               <table style="font-size:11px">
                 <thead><tr>
                   <th style="padding:8px 6px;text-align:left">Data versamento</th>
                   <th style="padding:8px 6px;text-align:left">Banca</th>
                   <th style="padding:8px 6px;text-align:right">Importo versato</th>
-                  <th style="padding:8px 6px;text-align:right">Importo atteso</th>
+                  <th style="padding:8px 6px;text-align:right">Dovuto</th>
                   <th style="padding:8px 6px;text-align:right">Differenza</th>
                   <th style="padding:8px 6px;text-align:left">Giorni coperti</th>
                   <th style="padding:8px 6px;text-align:left">Note</th>
@@ -2166,6 +2152,7 @@
                 <tbody id="corr-storico-vers"><tr><td colspan="9" class="loading">Caricamento...</td></tr></tbody>
               </table>
             </div>
+          </div>
           </div>
         </div>
         <div class="stz-panel" id="stz-magazzino" style="display:none">
@@ -3218,7 +3205,7 @@
 <script src="pf-stz-letture.js?v=20260419c"></script>
 <script src="pf-stz-marginalita.js?v=20260526a"></script>
 <script src="pf-stz-unificata.js?v=20261020a"></script>
-<script src="pf-stz-corrispettivi.js?v=20261229a"></script>
+<script src="pf-stz-corrispettivi.js?v=20261230a"></script>
 <script src="pf-stz-magazzino.js?v=20261229c"></script>
 <script src="pf-stz-prezzi.js?v=20260817a"></script>
 <script src="pf-stz-cassa.js?v=20260726c"></script>

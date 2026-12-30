@@ -1,3 +1,7 @@
+// VERSIONE 30/12/2026 a - Pagina a tre linguette (Riepilogo periodo, Corrispettivi e versamenti,
+//   Storico versamenti) con periodo scelto da una finestra. Riepilogo: venduto, carte, contanti
+//   con percentuali; casella unica del saldo versamenti (rosso = versato in meno, verde = in più
+//   o in pari) con sotto le note dei versamenti diversi dal dovuto.
 // VERSIONE 29/12/2026 a - Testata riepilogativa (venduto, carte, contanti con percentuali;
 //   controllo versamenti: da versare, versato, resta, giorni non versati recenti e vecchi).
 //   Periodo libero: anno intero, mese, oppure date Da/A. Tabella giorni raggruppata per mese
@@ -36,21 +40,29 @@ function _corrR2(v) {
   return Math.round(Number(v || 0) * 100) / 100;
 }
 
-// ── Periodo scelto a schermo ──
-// Date Da/A (anche una sola) vincono su anno e mese. Senza niente: anno in corso.
+// ── Periodo ──
+// Il periodo sta in memoria e si sceglie dalla finestra "Scegli il periodo".
+// Date Dal/Al (anche una sola) vincono su anno e mese. All'apertura: anno in corso.
+var _corrPer = null;
+var _corrTab = 'corr-tab-riepilogo';
+
+function _corrPerDefault() {
+  return { anno: _corrOggi().substring(0, 4), mese: '', da: '', a: '' };
+}
+
 function _corrPeriodo() {
-  var val = function(id) { var el = document.getElementById(id); return el ? (el.value || '') : ''; };
+  if (!_corrPer) _corrPer = _corrPerDefault();
   var oggi = _corrOggi();
-  var anno = val('corr-anno') || oggi.substring(0, 4);
-  var mese = val('corr-mese');
-  var da = val('corr-da'), a = val('corr-a');
+  var anno = _corrPer.anno || oggi.substring(0, 4);
+  var mese = _corrPer.mese || '';
+  var da = _corrPer.da || '', a = _corrPer.a || '';
   var daISO, aISO, label;
   if (da || a) {
     if (da && a && da > a) { var t = da; da = a; a = t; }
-    daISO = da || (a.substring(0, 4) + '-01-01'); // solo "A": dall'inizio di quell'anno
-    aISO = a || oggi;                             // solo "Da": fino a oggi
+    daISO = da || (a.substring(0, 4) + '-01-01'); // solo "Al": dall'inizio di quell'anno
+    aISO = a || oggi;                             // solo "Dal": fino a oggi
     if (aISO < daISO) aISO = daISO;
-    label = _corrFmtData(daISO, true) + ' — ' + _corrFmtData(aISO, true);
+    label = 'dal ' + _corrFmtData(daISO, true) + ' al ' + _corrFmtData(aISO, true);
   } else if (mese) {
     var ultimo = new Date(Number(anno), Number(mese), 0).getDate();
     daISO = anno + '-' + mese + '-01';
@@ -64,24 +76,88 @@ function _corrPeriodo() {
   return { da: daISO, a: aISO, label: label, anno: anno, mese: mese };
 }
 
-// Chiamata dai filtri: 'mese' = anno o mese, 'date' = Da o A. Vince l'ultimo toccato.
-function corrCambiaPeriodo(origine) {
-  var elAnno = document.getElementById('corr-anno'), elMese = document.getElementById('corr-mese');
-  var elDa = document.getElementById('corr-da'), elA = document.getElementById('corr-a');
-  if (origine === 'date') {
-    if ((elDa && elDa.value) || (elA && elA.value)) { if (elMese) elMese.value = ''; }
+// Finestra di scelta del periodo
+function corrApriPeriodo() {
+  if (!_corrPer) _corrPer = _corrPerDefault();
+  var ac = Number(_corrOggi().substring(0, 4));
+  var campo = 'width:100%;font-size:14px;padding:9px 10px;border:0.5px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);box-sizing:border-box';
+  var rapido = 'font-size:13px;padding:9px 14px;border:0.5px solid #85B7EB;border-radius:8px;background:#E6F1FB;color:#0C447C;cursor:pointer;font-weight:600';
+  var h = '<div style="font-size:16px;font-weight:600;margin-bottom:4px">📅 Scegli il periodo</div>';
+  h += '<div style="font-size:12px;color:var(--text-muted);margin-bottom:14px">Vale per tutte e tre le linguette: riepilogo, corrispettivi e storico.</div>';
+  h += '<div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px">Scelte rapide</div>';
+  h += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">';
+  h += '<button type="button" style="' + rapido + '" onclick="corrPeriodoRapido(\'anno\')">Anno in corso</button>';
+  h += '<button type="button" style="' + rapido + '" onclick="corrPeriodoRapido(\'mese\')">Questo mese</button>';
+  h += '<button type="button" style="' + rapido + '" onclick="corrPeriodoRapido(\'mese_scorso\')">Mese scorso</button>';
+  h += '<button type="button" style="' + rapido + '" onclick="corrPeriodoRapido(\'anno_scorso\')">Anno scorso</button>';
+  h += '</div>';
+  h += '<div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px">Anno e mese</div>';
+  h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px">';
+  h += '<select id="corr-m-anno" onchange="_corrModalePulisci(\'date\')" style="' + campo + '">';
+  for (var y = ac; y >= ac - 4; y--) h += '<option value="' + y + '"' + (String(y) === String(_corrPer.anno) ? ' selected' : '') + '>' + y + '</option>';
+  h += '</select>';
+  h += '<select id="corr-m-mese" onchange="_corrModalePulisci(\'date\')" style="' + campo + '"><option value="">Tutto l\'anno</option>';
+  for (var m = 1; m <= 12; m++) { var mm = String(m).padStart(2, '0'); h += '<option value="' + mm + '"' + (mm === _corrPer.mese ? ' selected' : '') + '>' + _CORR_MESI[m] + '</option>'; }
+  h += '</select></div>';
+  h += '<div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px;margin-bottom:6px">Oppure un periodo libero</div>';
+  h += '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">';
+  h += '<div><label style="font-size:11px;color:var(--text-muted)">Dal</label><input type="date" id="corr-m-da" value="' + esc(_corrPer.da || '') + '" onchange="_corrModalePulisci(\'mese\')" style="' + campo + '" /></div>';
+  h += '<div><label style="font-size:11px;color:var(--text-muted)">Al</label><input type="date" id="corr-m-a" value="' + esc(_corrPer.a || '') + '" onchange="_corrModalePulisci(\'mese\')" style="' + campo + '" /></div>';
+  h += '</div>';
+  h += '<div style="font-size:11px;color:var(--text-muted);margin-top:6px">Solo "Dal": fino a oggi. Solo "Al": dall\'inizio di quell\'anno.</div>';
+  h += '<div style="display:flex;gap:8px;margin-top:18px">';
+  h += '<button type="button" onclick="chiudiModal()" style="flex:1;padding:10px 16px;border:0.5px solid var(--border);border-radius:var(--radius);background:var(--bg);cursor:pointer">Annulla</button>';
+  h += '<button type="button" onclick="corrApplicaPeriodo()" style="flex:1;padding:10px 16px;border:none;border-radius:var(--radius);background:#0C447C;color:#fff;cursor:pointer;font-weight:600">Applica</button>';
+  h += '</div>';
+  apriModal(h);
+}
+
+// Nella finestra: toccare anno/mese svuota le date, toccare una data toglie il mese
+function _corrModalePulisci(cosa) {
+  if (cosa === 'date') {
+    ['corr-m-da', 'corr-m-a'].forEach(function(id) { var el = document.getElementById(id); if (el) el.value = ''; });
   } else {
-    if (elDa) elDa.value = '';
-    if (elA) elA.value = '';
+    var elM = document.getElementById('corr-m-mese');
+    var elDa = document.getElementById('corr-m-da'), elA = document.getElementById('corr-m-a');
+    if (elM && ((elDa && elDa.value) || (elA && elA.value))) elM.value = '';
   }
+}
+
+function corrApplicaPeriodo() {
+  var val = function(id) { var el = document.getElementById(id); return el ? (el.value || '') : ''; };
+  _corrPer = { anno: val('corr-m-anno') || _corrOggi().substring(0, 4), mese: val('corr-m-mese'), da: val('corr-m-da'), a: val('corr-m-a') };
+  if (_corrPer.da || _corrPer.a) _corrPer.mese = '';
+  if (typeof chiudiModal === 'function') chiudiModal();
   caricaCorrispettivi();
 }
 
-function corrAnnoInCorso() {
-  var elAnno = document.getElementById('corr-anno');
-  if (elAnno) elAnno.value = _corrOggi().substring(0, 4);
-  ['corr-mese', 'corr-da', 'corr-a'].forEach(function(id) { var el = document.getElementById(id); if (el) el.value = ''; });
+function corrPeriodoRapido(quale) {
+  var oggi = _corrOggi();
+  var anno = Number(oggi.substring(0, 4)), mese = Number(oggi.substring(5, 7));
+  if (quale === 'mese') _corrPer = { anno: String(anno), mese: String(mese).padStart(2, '0'), da: '', a: '' };
+  else if (quale === 'mese_scorso') {
+    if (mese === 1) { anno--; mese = 12; } else mese--;
+    _corrPer = { anno: String(anno), mese: String(mese).padStart(2, '0'), da: '', a: '' };
+  } else if (quale === 'anno_scorso') _corrPer = { anno: String(anno - 1), mese: '', da: '', a: '' };
+  else _corrPer = _corrPerDefault();
+  if (typeof chiudiModal === 'function') chiudiModal();
   caricaCorrispettivi();
+}
+
+// Linguette della pagina
+function corrVaiTab(nome) {
+  _corrTab = nome || _corrTab;
+  ['corr-tab-riepilogo', 'corr-tab-giorni', 'corr-tab-storico'].forEach(function(id) {
+    var p = document.getElementById(id);
+    if (p) p.style.display = (id === _corrTab) ? '' : 'none';
+  });
+  document.querySelectorAll('.corr-tab').forEach(function(b) {
+    var on = b.dataset.tab === _corrTab;
+    b.style.background = on ? '' : 'var(--bg)';
+    b.style.color = on ? '' : 'var(--text)';
+    b.style.border = on ? '' : '0.5px solid var(--border)';
+    if (b.classList) { if (on) b.classList.add('active'); else b.classList.remove('active'); }
+  });
 }
 
 // ── Una riga per giorno: stessi calcoli di sempre ──
@@ -175,6 +251,9 @@ async function _corrCaricaGiorni(daISO, aISO) {
     var pesi = giorni.map(function(g) { return Math.max(0, riga(g).daVersare); });
     var somma = pesi.reduce(function(s, x) { return s + x; }, 0);
     var importo = Number(v.importo_versato || 0);
+    v._dovuto = _corrR2(giorni.reduce(function(s, g) { return s + riga(g).daVersare; }, 0));
+    v._diff = _corrR2(importo - v._dovuto); // più = versato in più, meno = versato in meno
+    v._fuori = giorni.some(function(g) { return g < daISO || g > aISO; });
     giorni.forEach(function(g, i) {
       var parte = somma > 0 ? importo * pesi[i] / somma : (giorni.length ? importo / giorni.length : 0);
       quota[g] = (quota[g] || 0) + parte;
@@ -230,14 +309,21 @@ function _corrEuro(v) {
   return '€ ' + _fmtC(_corrR2(v));
 }
 
-// ── Testata riepilogativa ──
+// Colori del saldo: manca = rosso, versato in più = verde, pari = verde
+function _corrStatoSaldo(resta) {
+  if (resta > 0.005) return { bg: '#FCEBEB', bordo: '#E24B4A', col: '#A32D2D', titolo: 'Versato in meno del dovuto', breve: 'mancano' };
+  if (resta < -0.005) return { bg: '#EAF3DE', bordo: '#639922', col: '#27500A', titolo: 'Versato in più del dovuto', breve: 'in più' };
+  return { bg: '#EAF3DE', bordo: '#639922', col: '#27500A', titolo: 'Versamenti in pari con il dovuto', breve: 'in pari' };
+}
+
+// ── Linguetta "Riepilogo periodo" ──
 function _corrRenderRiepilogo() {
   var el = document.getElementById('corr-riepilogo');
   if (!el || !_corrData) return;
   var s = _corrData.riepilogo, mono = 'font-family:var(--font-mono)';
   var h = '<div class="card" style="margin-bottom:16px">';
-  h += '<div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span>📊 Riepilogo vendite e versamenti</span>'
-    + '<span style="font-size:12px;font-weight:400;color:var(--text-muted)">Periodo: <strong style="color:var(--text)">' + esc(_corrData.label) + '</strong> · ' + s.giorniCassa + ' giorni con cassa</span></div>';
+  h += '<div class="card-title" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><span>📊 Riepilogo ' + esc(_corrData.label) + '</span>'
+    + '<span style="font-size:12px;font-weight:400;color:var(--text-muted)">' + s.giorniCassa + ' giorni con cassa</span></div>';
 
   if (!s.giorniCassa && !s.versato) {
     h += '<div class="loading">Nessun registro cassa nel periodo selezionato</div></div>';
@@ -265,46 +351,70 @@ function _corrRenderRiepilogo() {
     h += '<div style="margin-top:8px;font-size:11.5px;color:#854F0B;background:#FAEEDA;border-radius:6px;padding:6px 10px">In ' + s.giorniEccesso + ' giorni le carte superano il venduto, per ' + _corrEuro(s.eccessoCarte) + ' in tutto: in quei giorni i contanti contano zero. Le percentuali sono calcolate su carte più contanti.</div>';
   }
 
-  // Controllo versamenti
+  // Casella del saldo versamenti: un solo numero, colore e nota sotto
+  var st = _corrStatoSaldo(s.resta);
+  h += '<div style="font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px;margin:18px 0 6px"><span style="font-size:18px;vertical-align:middle;margin-right:6px">🏦</span>Versamenti contanti in banca</div>';
+  h += '<div style="background:' + st.bg + ';border:1.5px solid ' + st.bordo + ';border-radius:10px;padding:14px 16px">';
+  h += '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">'
+    + '<span style="font-size:15px;font-weight:700;color:' + st.col + '">' + st.titolo + '</span>'
+    + '<span style="' + mono + ';font-size:24px;font-weight:700;color:' + st.col + '">' + _corrEuro(Math.abs(s.resta)) + '</span></div>';
+  h += '<div style="font-size:12.5px;color:' + st.col + ';margin-top:4px">Da versare ' + _corrEuro(s.daVersare) + ' · versato in banca ' + _corrEuro(s.versato) + '</div>';
+
+  // Note dei versamenti che non coincidono col dovuto
+  var conDiff = (_corrData.versamenti || []).filter(function(v) { return Math.abs(Number(v._diff || 0)) >= 0.01; });
+  if (conDiff.length) {
+    h += '<div style="margin-top:10px;padding-top:10px;border-top:0.5px solid ' + st.bordo + '">';
+    h += '<div style="font-size:11px;font-weight:600;color:' + st.col + ';text-transform:uppercase;letter-spacing:0.4px;margin-bottom:4px">Versamenti diversi dal dovuto, con la nota scritta alla registrazione</div>';
+    conDiff.slice(0, 20).forEach(function(v) {
+      var d = Number(v._diff);
+      h += '<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-size:12px;padding:3px 0;color:var(--text)">'
+        + '<span style="' + mono + ';font-weight:600">' + _corrFmtData(_corrGiornoIso(v.data_versamento), true) + '</span>'
+        + '<span style="' + mono + ';font-weight:700;color:' + (d < 0 ? '#A32D2D' : '#27500A') + '">' + (d < 0 ? 'in meno ' : 'in più ') + _fmtC(Math.abs(d)) + '</span>'
+        + '<span style="flex:1;min-width:160px">' + (v.note ? esc(v.note) : '<span style="color:var(--text-muted)">nessuna nota</span>') + (v._fuori ? ' <span style="color:var(--text-muted)">(copre anche giorni fuori dal periodo)</span>' : '') + '</span></div>';
+    });
+    if (conDiff.length > 20) h += '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">e altri ' + (conDiff.length - 20) + ': vedi la linguetta Storico versamenti</div>';
+    h += '</div>';
+  }
+  h += '</div>';
+
+  // Giorni non ancora versati: solo se ce ne sono
+  var elenco = function(voci) {
+    var mostrati = voci.slice(0, 12).map(function(v) {
+      return _corrFmtData(v.data, v.data.substring(0, 4) !== _corrData.da.substring(0, 4)) + ' ' + _corrEuro(v.importo) + (v.senzaCassa ? ' (senza cassa)' : '');
+    }).join(' · ');
+    return '<div style="font-size:11px;color:var(--text-muted);margin-top:4px;line-height:1.5">' + mostrati + (voci.length > 12 ? ' · e altri ' + (voci.length - 12) + ' giorni' : '') + '</div>';
+  };
+  if (s.giorniRecenti.length || s.giorniVecchi.length) {
+    h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:12px">';
+    if (s.giorniVecchi.length) {
+      h += '<div style="border:1.5px solid #E24B4A;border-radius:10px;padding:12px 14px"><div style="font-size:11px;text-transform:uppercase;color:#A32D2D">Giorni non versati da più di ' + CORR_GG_TOLLERANZA + ' giorni</div>'
+        + '<div style="' + mono + ';font-size:17px;font-weight:700;margin-top:4px;color:#A32D2D">' + _corrEuro(s.vecchi) + '</div><div style="font-size:11px;color:var(--text-muted)">' + s.giorniVecchi.length + ' giorni · da controllare</div>' + elenco(s.giorniVecchi) + '</div>';
+    }
+    if (s.giorniRecenti.length) {
+      h += '<div style="border:0.5px solid var(--border);border-radius:10px;padding:12px 14px"><div style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Giorni recenti non ancora versati (ultimi ' + CORR_GG_TOLLERANZA + ')</div>'
+        + '<div style="' + mono + ';font-size:17px;font-weight:700;margin-top:4px">' + _corrEuro(s.recenti) + '</div><div style="font-size:11px;color:var(--text-muted)">' + s.giorniRecenti.length + ' giorni · versamento ancora da fare, normale</div>' + elenco(s.giorniRecenti) + '</div>';
+    }
+    h += '</div>';
+    if (Math.abs(s.diffVersati) > 0.005) {
+      h += '<div style="font-size:12px;color:var(--text-muted);margin-top:8px">Sui giorni già versati: ' + (s.diffVersati > 0 ? 'versati ' + _corrEuro(s.diffVersati) + ' in meno del dovuto' : 'versati ' + _corrEuro(Math.abs(s.diffVersati)) + ' in più del dovuto') + '.</div>';
+    }
+  }
+
+  // Come si arriva al dovuto: chiuso, si apre con un clic
   var riga = function(et, val, stile) {
     return '<tr><td style="padding:6px 0;border-bottom:0.5px solid var(--border);font-size:13px' + (stile || '') + '">' + et + '</td><td style="padding:6px 0;border-bottom:0.5px solid var(--border);text-align:right;' + mono + ';font-size:13px' + (stile || '') + '">' + val + '</td></tr>';
   };
-  h += '<div style="font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.4px;margin:18px 0 6px"><span style="font-size:18px;vertical-align:middle;margin-right:6px">🏦</span>Controllo versamenti contanti</div>';
-  h += '<table style="width:100%;border-collapse:collapse">';
+  h += '<details style="margin-top:14px"><summary style="cursor:pointer;font-size:12.5px;color:var(--text-muted);font-weight:600">Come si arriva al dovuto</summary>';
+  h += '<table style="width:100%;border-collapse:collapse;margin-top:8px">';
   h += riga('Contanti incassati', _fmtC(s.contanti));
   h += riga('+ Crediti emessi', '+ ' + _fmtC(s.crediti));
   h += riga('− Rimborsi (del giorno e di giorni precedenti)', '− ' + _fmtC(s.rimborsi), s.rimborsi > 0 ? ';color:#A32D2D' : '');
   h += riga('− Spese pagate in contanti', '− ' + _fmtC(s.spese), s.spese > 0 ? ';color:#A32D2D' : '');
   h += riga('= Da versare in banca', _fmtC(s.daVersare), ';font-weight:700');
   h += riga('Versato in banca (versamenti registrati con le spunte)', _fmtC(s.versato));
-  h += '</table>';
+  h += '</table></details>';
 
-  var rosso = s.resta > 0.005, pari = Math.abs(s.resta) <= 0.005;
-  var bg = pari ? '#EAF3DE' : rosso ? '#FCEBEB' : '#E6F1FB', col = pari ? '#27500A' : rosso ? '#A32D2D' : '#0C447C';
-  var titolo = pari ? 'Tutto versato' : rosso ? 'Resta da versare in banca' : 'Versato in più del dovuto';
-  h += '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;background:' + bg + ';border-radius:10px;padding:12px 16px;margin-top:10px">'
-    + '<span style="font-size:15px;font-weight:700;color:' + col + '">' + titolo + '</span>'
-    + '<span style="' + mono + ';font-size:22px;font-weight:700;color:' + col + '">' + _corrEuro(Math.abs(s.resta)) + '</span></div>';
-
-  // Da cosa è fatto il saldo
-  var elenco = function(voci) {
-    if (!voci.length) return '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">nessun giorno</div>';
-    var mostrati = voci.slice(0, 12).map(function(v) {
-      return _corrFmtData(v.data, voci.length > 0 && v.data.substring(0, 4) !== _corrData.da.substring(0, 4)) + ' ' + _corrEuro(v.importo) + (v.senzaCassa ? ' (senza cassa)' : '');
-    }).join(' · ');
-    return '<div style="font-size:11px;color:var(--text-muted);margin-top:4px;line-height:1.5">' + mostrati + (voci.length > 12 ? ' · e altri ' + (voci.length - 12) + ' giorni' : '') + '</div>';
-  };
-  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px">';
-  h += '<div style="border:0.5px solid var(--border);border-radius:10px;padding:12px 14px"><div style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Giorni recenti non versati (ultimi ' + CORR_GG_TOLLERANZA + ')</div>'
-    + '<div style="' + mono + ';font-size:17px;font-weight:700;margin-top:4px">' + _corrEuro(s.recenti) + '</div><div style="font-size:11px;color:var(--text-muted)">' + s.giorniRecenti.length + ' giorni · versamento ancora da fare, normale</div>' + elenco(s.giorniRecenti) + '</div>';
-  var haVecchi = s.giorniVecchi.length > 0;
-  h += '<div style="border:' + (haVecchi ? '1.5px solid #E24B4A' : '0.5px solid var(--border)') + ';border-radius:10px;padding:12px 14px"><div style="font-size:11px;text-transform:uppercase;color:' + (haVecchi ? '#A32D2D' : 'var(--text-muted)') + '">Giorni più vecchi non versati</div>'
-    + '<div style="' + mono + ';font-size:17px;font-weight:700;margin-top:4px;color:' + (haVecchi ? '#A32D2D' : 'var(--text)') + '">' + _corrEuro(s.vecchi) + '</div><div style="font-size:11px;color:var(--text-muted)">' + s.giorniVecchi.length + ' giorni' + (haVecchi ? ' · da controllare' : '') + '</div>' + elenco(s.giorniVecchi) + '</div>';
-  var haDiff = Math.abs(s.diffVersati) > 0.005;
-  h += '<div style="border:' + (haDiff ? '1.5px solid #BA7517' : '0.5px solid var(--border)') + ';border-radius:10px;padding:12px 14px"><div style="font-size:11px;text-transform:uppercase;color:' + (haDiff ? '#854F0B' : 'var(--text-muted)') + '">Differenza sui giorni già versati</div>'
-    + '<div style="' + mono + ';font-size:17px;font-weight:700;margin-top:4px;color:' + (haDiff ? '#854F0B' : 'var(--text)') + '">' + (s.diffVersati > 0.005 ? '' : s.diffVersati < -0.005 ? '− ' : '') + _corrEuro(Math.abs(s.diffVersati)) + '</div>'
-    + '<div style="font-size:11px;color:var(--text-muted)">dovuto ' + _fmtC(s.dovutoCoperti) + ' · versato ' + _fmtC(s.versatoCoperti) + (s.diffVersati > 0.005 ? ' · versato meno del dovuto' : s.diffVersati < -0.005 ? ' · versato più del dovuto' : '') + '</div></div>';
-  h += '</div></div>';
+  h += '</div>';
   el.innerHTML = h;
 }
 
@@ -314,13 +424,10 @@ async function caricaCorrispettivi() {
   var el = document.getElementById('corr-tabella');
   if (!el) return;
 
-  var selAnno = document.getElementById('corr-anno');
-  if (selAnno && !selAnno.options.length) {
-    var ac = new Date().getFullYear();
-    for (var a = ac; a >= ac - 4; a--) selAnno.innerHTML += '<option value="' + a + '">' + a + '</option>';
-  }
-
   var p = _corrPeriodo();
+  var btnPer = document.getElementById('corr-btn-periodo');
+  if (btnPer) btnPer.textContent = '📅 Periodo: ' + p.label + ' ▾';
+  corrVaiTab(_corrTab);
   var giro = ++_corrGiro;
   el.innerHTML = '<tr><td colspan="14" class="loading" style="padding:16px">Caricamento...</td></tr>';
   var dati;
@@ -407,7 +514,7 @@ function _corrRender() {
       html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono)">' + (t.crediti ? _fmtC(t.crediti) : '—') + '</td>';
       html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono)">' + (t.contati ? (t.diff >= 0 ? '+' : '') + _fmtC(t.diff) : '—') + '</td>';
       html += '<td style="padding:7px 6px;text-align:right;font-family:var(--font-mono);color:#27500A">' + _fmtC(t.daVersare) + '</td>';
-      html += '<td style="padding:7px 6px;text-align:center;font-size:10px;color:' + (Math.abs(resto) < 0.01 ? '#27500A' : '#A32D2D') + '">' + (Math.abs(resto) < 0.01 ? 'versato' : 'resta ' + _fmtC(resto)) + '</td>';
+      html += '<td style="padding:7px 6px;text-align:center;font-size:10px;color:' + (resto > 0.005 ? '#A32D2D' : '#27500A') + '">' + (Math.abs(resto) <= 0.005 ? 'in pari' : resto > 0 ? 'mancano ' + _fmtC(resto) : 'in più ' + _fmtC(Math.abs(resto))) + '</td>';
       html += '</tr>';
     }
     var attrMese = aGruppi ? ' data-corr-mese="' + chiave + '"' : '';
@@ -515,15 +622,6 @@ function _corrRender() {
   html += '</tr>';
 
   el.innerHTML = html;
-
-  // Card riassuntive sotto la tabella: stessi numeri della testata
-  var s = m.riepilogo;
-  var elCartePct = document.getElementById('corr-carte-pct');
-  var elContPct = document.getElementById('corr-cont-pct');
-  var elVersBanca = document.getElementById('corr-vers-banca');
-  if (elCartePct) elCartePct.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Carte (' + String(s.pctCarte).replace('.', ',') + '%)</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(s.carte) + '</div>';
-  if (elContPct) elContPct.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Contanti (' + String(s.pctContanti).replace('.', ',') + '%)</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(s.contanti) + '</div>';
-  if (elVersBanca) elVersBanca.innerHTML = '<div style="font-size:10px;color:var(--text-muted);text-transform:uppercase">Versati / Restanti</div><div style="font-family:var(--font-mono);font-size:16px;font-weight:500">' + _fmtC(s.versato) + ' <span style="font-size:11px;color:' + (s.resta > 0.005 ? '#E24B4A' : '#639922') + '">/ ' + _fmtC(s.resta) + '</span></div>';
 
   var pannello = document.getElementById('corr-registra-panel');
   if (pannello) pannello.style.display = 'none';
@@ -685,47 +783,55 @@ function _corrRenderStoricoVers() {
   if (!m) return;
   var tbody = document.getElementById('corr-storico-vers');
   if (!tbody) return;
+  var elPer = document.getElementById('corr-storico-periodo');
+  if (elPer) elPer.textContent = '— ' + m.label + ' (per giorni coperti)';
 
-  // Carica TUTTI i versamenti (non solo del mese selezionato)
-  sb.from('versamenti_banca').select('*').order('data_versamento', { ascending: false }).limit(50)
-    .then(function(res) {
-      var vers = res.data || [];
-      if (!vers.length) {
-        tbody.innerHTML = '<tr><td colspan="9" style="padding:12px;color:var(--text-muted);text-align:center">Nessun versamento registrato</td></tr>';
-        return;
-      }
+  // Versamenti che coprono almeno un giorno del periodo, dal più recente
+  var vers = (m.versamenti || []).slice().sort(function(x, y) {
+    return String(y.data_versamento).localeCompare(String(x.data_versamento));
+  });
+  if (!vers.length) {
+    tbody.innerHTML = '<tr><td colspan="9" style="padding:12px;color:var(--text-muted);text-align:center">Nessun versamento registrato nel periodo</td></tr>';
+    return;
+  }
 
-      var html = '';
-      vers.forEach(function(v, i) {
-        var dataFmt = new Date(v.data_versamento + 'T12:00:00').toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' });
-        var giorniCop = (v.giorni_coperti || []).map(function(g) {
-          return new Date(g + 'T12:00:00').toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit' });
-        }).join(', ');
-        var diff = Number(v.differenza || 0);
-        var diffCol = Math.abs(diff) < 0.01 ? '#639922' : '#E24B4A';
-        var bgRow = i % 2 === 1 ? 'background:var(--bg-card)' : '';
+  var html = '', totV = 0, totD = 0;
+  vers.forEach(function(v, i) {
+    var dataFmt = _corrFmtData(_corrGiornoIso(v.data_versamento), true);
+    var giorniCop = (v.giorni_coperti || []).map(function(g) { return _corrFmtData(_corrGiornoIso(g), false); }).join(', ');
+    // dovuto e differenza ricalcolati sui giorni coperti (non quelli salvati allora)
+    var dovuto = Number(v._dovuto || 0), diff = Number(v._diff || 0);
+    var diffCol = Math.abs(diff) < 0.01 ? '#639922' : diff < 0 ? '#A32D2D' : '#27500A';
+    var diffTxt = Math.abs(diff) < 0.01 ? 'in pari' : (diff < 0 ? 'in meno ' : 'in più ') + _fmtC(Math.abs(diff));
+    var bgRow = i % 2 === 1 ? 'background:var(--bg-card)' : '';
+    totV += Number(v.importo_versato || 0); totD += dovuto;
 
-        html += '<tr style="border-bottom:0.5px solid var(--border);' + bgRow + '">';
-        html += '<td style="padding:6px;font-family:var(--font-mono);font-weight:500">' + dataFmt + '</td>';
-        html += '<td style="padding:6px">' + esc(v.banca || '—') + '</td>';
-        html += '<td style="padding:6px;text-align:right;font-family:var(--font-mono);font-weight:500">' + _fmtC(Number(v.importo_versato || 0)) + '</td>';
-        html += '<td style="padding:6px;text-align:right;font-family:var(--font-mono);color:var(--text-muted)">' + _fmtC(Number(v.importo_atteso || 0)) + '</td>';
-        html += '<td style="padding:6px;text-align:right;font-family:var(--font-mono);color:' + diffCol + '">' + (diff >= 0 ? '+' : '') + _fmtC(diff) + '</td>';
-        html += '<td style="padding:6px;font-size:10px;color:var(--text-muted)">' + giorniCop + '</td>';
-        html += '<td style="padding:6px;font-size:11px">' + esc(v.note || '—') + '</td>';
-        // Ricevuta: link se c'è, pallino rosso se manca
-        if (v.ricevuta_url) {
-          html += '<td style="padding:6px;text-align:center"><a href="' + v.ricevuta_url + '" target="_blank" style="background:#378ADD;color:white;padding:3px 8px;border-radius:4px;font-size:10px;text-decoration:none">📎 Vedi</a></td>';
-        } else {
-          html += '<td style="padding:6px;text-align:center"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#E24B4A" title="Ricevuta mancante"></span></td>';
-        }
-        // Bottone elimina
-        html += '<td style="padding:6px;text-align:center"><button onclick="_corrEliminaVersamento(\'' + v.id + '\')" style="background:transparent;border:0.5px solid var(--border);padding:3px 6px;border-radius:4px;cursor:pointer;font-size:10px;color:#E24B4A" title="Elimina">✕</button></td>';
-        html += '</tr>';
-      });
-
-      tbody.innerHTML = html;
-    });
+    html += '<tr style="border-bottom:0.5px solid var(--border);' + bgRow + '">';
+    html += '<td style="padding:6px;font-family:var(--font-mono);font-weight:500">' + dataFmt + '</td>';
+    html += '<td style="padding:6px">' + esc(v.banca || '—') + '</td>';
+    html += '<td style="padding:6px;text-align:right;font-family:var(--font-mono);font-weight:500">' + _fmtC(Number(v.importo_versato || 0)) + '</td>';
+    html += '<td style="padding:6px;text-align:right;font-family:var(--font-mono);color:var(--text-muted)">' + _fmtC(dovuto) + '</td>';
+    html += '<td style="padding:6px;text-align:right;font-family:var(--font-mono);font-weight:600;color:' + diffCol + '">' + diffTxt + '</td>';
+    html += '<td style="padding:6px;font-size:10px;color:var(--text-muted)">' + giorniCop + (v._fuori ? ' <span title="Copre anche giorni fuori dal periodo">↔</span>' : '') + '</td>';
+    html += '<td style="padding:6px;font-size:11px">' + esc(v.note || '—') + '</td>';
+    // Ricevuta: link se c'è, pallino rosso se manca
+    if (v.ricevuta_url) {
+      html += '<td style="padding:6px;text-align:center"><a href="' + v.ricevuta_url + '" target="_blank" style="background:#378ADD;color:white;padding:3px 8px;border-radius:4px;font-size:10px;text-decoration:none">📎 Vedi</a></td>';
+    } else {
+      html += '<td style="padding:6px;text-align:center"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#E24B4A" title="Ricevuta mancante"></span></td>';
+    }
+    html += '<td style="padding:6px;text-align:center;white-space:nowrap">'
+      + '<button onclick="_corrModificaVersamento(\'' + v.id + '\')" style="background:#FFC107;color:#1a3a5a;padding:3px 7px;border-radius:4px;font-size:10px;border:none;cursor:pointer;margin-right:4px" title="Modifica versamento">✏️</button>'
+      + '<button onclick="_corrEliminaVersamento(\'' + v.id + '\')" style="background:transparent;border:0.5px solid var(--border);padding:3px 6px;border-radius:4px;cursor:pointer;font-size:10px;color:#E24B4A" title="Elimina">✕</button></td>';
+    html += '</tr>';
+  });
+  var totDiff = _corrR2(totV - totD);
+  html += '<tr style="background:#EAF3DE;font-weight:600"><td colspan="2" style="padding:8px 6px;color:#27500A">TOTALE (' + vers.length + ' versamenti)</td>'
+    + '<td style="padding:8px 6px;text-align:right;font-family:var(--font-mono);color:#27500A">' + _fmtC(totV) + '</td>'
+    + '<td style="padding:8px 6px;text-align:right;font-family:var(--font-mono);color:#27500A">' + _fmtC(totD) + '</td>'
+    + '<td style="padding:8px 6px;text-align:right;font-family:var(--font-mono);color:' + (totDiff < -0.005 ? '#A32D2D' : '#27500A') + '">' + (Math.abs(totDiff) <= 0.005 ? 'in pari' : (totDiff < 0 ? 'in meno ' : 'in più ') + _fmtC(Math.abs(totDiff))) + '</td>'
+    + '<td colspan="4"></td></tr>';
+  tbody.innerHTML = html;
 }
 
 // ── Elimina versamento ──
