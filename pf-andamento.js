@@ -1,4 +1,7 @@
 // PhoenixFuel — Finanze: Andamento
+// v20261230a — ricavi e acquisti leggono solo gli ordini confermati o consegnati,
+//              come le giacenze: prima un carico "in attesa" a fine periodo
+//              entrava negli acquisti ma non nelle rimanenze e creava una perdita finta
 // v20261013a — PERIODO LIBERO "Dal / Al" nel conto economico e nel confronto anni.
 //              Ricavi, acquisti e trasporti si sommano GIORNO PER GIORNO dai
 //              movimenti; i costi da budget si ripartiscono per giorni sul
@@ -464,6 +467,16 @@ async function _cePagina(tab, campi, da, a, extra) {
   return out;
 }
 
+// v20261230a — STESSA LINEA DI LETTURA DELLE GIACENZE.
+// Le giacenze (pfData.getGiacenzaAllaData) contano solo gli ordini
+// 'confermato' e 'consegnato'. Il conto economico prendeva invece tutti i non
+// annullati: un carico inserito ma non ancora preso ("in attesa") finiva negli
+// acquisti senza essere nelle rimanenze finali, e il periodo usciva in perdita
+// per l'intero valore del carico. Caso del 30/12/2026: due entrate in deposito
+// per 60.000 litri, 93.679,50 euro di costo senza magazzino a fronte.
+// Ora ricavi e acquisti leggono gli stessi stati delle giacenze.
+var CE_STATI = ['confermato', 'consegnato'];
+
 async function _ceCaricaAnno(anno) {
   if (_ceCache[anno]) return _ceCache[anno];
   var da = anno + '-01-01', a = anno + '-12-31';
@@ -472,10 +485,10 @@ async function _ceCaricaAnno(anno) {
   var r = await Promise.all([
     // ingrosso: identico a Vendite
     _cePagina('ordini', 'data,litri,costo_litro,trasporto_litro,margine,iva', da, a,
-      function (q) { return q.neq('stato', 'annullato').eq('tipo_ordine', 'cliente'); }),
+      function (q) { return q.in('stato', CE_STATI).eq('tipo_ordine', 'cliente'); }),
     // acquisti: tutti gli ordini non annullati, i giri interni si tolgono dopo
     _cePagina('ordini', 'id,data,litri,costo_litro,trasporto_litro,fornitore,tipo_ordine', da, a,
-      function (q) { return q.neq('stato', 'annullato'); }),
+      function (q) { return q.in('stato', CE_STATI); }),
     sb.from('stazione_pompe').select('id,prodotto').eq('attiva', true),
     _cePagina('stazione_letture', 'data,pompa_id,lettura,litri_prezzo_diverso,prezzo_diverso', daPrev, a,
       function (q) { return q.order('data'); }),
@@ -829,7 +842,7 @@ function _ceBarra(d) {
 
 function _ceNote(d) {
   var h = '<div style="font-size:11px;color:var(--text-muted);margin-top:12px;line-height:1.7">';
-  h += 'Ricavi calcolati come nella sezione <strong>Vendite</strong>. Acquisti come nel <strong>Report acquisti</strong>: solo il costo del prodotto, esclusi i prelievi dal nostro deposito. In <strong>610143</strong> ci sono i soli trasporti dei <strong>terzisti</strong>, che sono fatture vere: il trasporto coi mezzi propri e una tariffa figurata e il suo costo reale e gia dentro carburante, manutenzione e personale, quindi metterlo anche qui lo conterebbe due volte. '
+  h += 'Ricavi e acquisti contano solo gli ordini <strong>confermati o consegnati</strong>, gli stessi che muovono le giacenze: un ordine in attesa o programmato entra nel conto economico quando viene eseguito. Per il resto i ricavi sono calcolati come nella sezione <strong>Vendite</strong>. Acquisti come nel <strong>Report acquisti</strong>: solo il costo del prodotto, esclusi i prelievi dal nostro deposito. In <strong>610143</strong> ci sono i soli trasporti dei <strong>terzisti</strong>, che sono fatture vere: il trasporto coi mezzi propri e una tariffa figurata e il suo costo reale e gia dentro carburante, manutenzione e personale, quindi metterlo anche qui lo conterebbe due volte. '
      + 'Rimanenze dal sistema di carico e scarico riconciliato con DAS e registro, valorizzate al costo medio del giorno. '
      + 'Le voci in <span style="color:' + C_CE.ambra + '">ambra</span> vengono dal budget annuale, non dai movimenti.';
   if (d.senzaPrezzo > 0) {
