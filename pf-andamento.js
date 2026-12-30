@@ -1,4 +1,5 @@
 // PhoenixFuel — Finanze: Andamento
+// v20261230c — il fotovoltaico e' UNA riga: "Altri ricavi da fotovoltaico" (guadagno della commessa)
 // v20261230b — VENDITA IMPIANTI FOTOVOLTAICI nel conto economico: la commessa entra alla
 //              data di collaudo con il ricavo del contratto e i costi pattuiti dell'offerta
 // v20261230a — ricavi e acquisti leggono solo gli ordini confermati o consegnati,
@@ -862,12 +863,16 @@ function _ceVoci(d) {
   ]);
 }
 
-// Le due righe del fotovoltaico compaiono solo se nel periodo c'e' una commessa collaudata.
+// v20261230c — UNA RIGA SOLA, "Altri ricavi da fotovoltaico" (richiesta di Rinaldo):
+// il guadagno della commessa, cioe' contratto meno costi pattuiti, subito sotto
+// gli altri ricavi. Il dettaglio di ricavo e costi resta scritto nella riga.
+// Compare solo se nel periodo c'e' un impianto collaudato.
 function _ceVociFv(d, quale) {
-  if (!d.fvN) return [];
-  var quanti = d.fvN + (d.fvN === 1 ? ' impianto collaudato' : ' impianti collaudati');
-  if (quale === 'ricavi') return [{ cod: 'FV', l: 'Ricavi vendita impianti fotovoltaici \u00b7 ' + quanti, v: d.fvRicavi, tipo: 'reale' }];
-  return [{ cod: 'FV', l: 'Costi degli impianti fotovoltaici venduti', v: -d.fvCosti, tipo: 'reale' }];
+  if (!d.fvN || quale !== 'ricavi') return [];
+  return [{ cod: 'FV', l: '\u2600\ufe0f Altri ricavi da fotovoltaico <span style="font-size:10.5px;color:#854F0B;font-weight:400">\u00b7 '
+    + d.fvN + (d.fvN === 1 ? ' impianto collaudato' : ' impianti collaudati')
+    + ': contratto ' + _andEuro(d.fvRicavi) + ' \u2212 costi ' + _andEuro(d.fvCosti) + '</span>',
+    v: d.fvMargine, tipo: 'reale' }];
 }
 
 function _ceBarra(d) {
@@ -903,7 +908,7 @@ function _ceNote(d) {
      + 'Rimanenze dal sistema di carico e scarico riconciliato con DAS e registro, valorizzate al costo medio del giorno. '
      + 'Le voci in <span style="color:' + C_CE.ambra + '">ambra</span> vengono dal budget annuale, non dai movimenti.';
   if (d.fvN) {
-    h += '<br>Gli <strong>impianti fotovoltaici venduti</strong> entrano alla data di collaudo: ricavo del contratto e costi pattuiti nell\'offerta, commissione dell\'agente compresa anche se non ancora fatturata. Le percentuali restano calcolate sui ricavi dei carburanti.';
+    h += '<br><strong>Altri ricavi da fotovoltaico</strong>: il guadagno degli impianti venduti, che entra alla data di collaudo. E il contratto meno i costi pattuiti nell\'offerta, commissione dell\'agente compresa anche se non ancora fatturata. Le percentuali restano calcolate sui ricavi dei carburanti.';
   }
   if (d.senzaPrezzo > 0) {
     h += '<br><span style="color:' + C_CE.ambra + '">' + _andNum(d.senzaPrezzo) + ' litri erogati in stazione senza prezzo del giorno: non sono nei ricavi.</span>';
@@ -1101,8 +1106,7 @@ function ceStampa() {
   doc += riga('610143 Spese di trasporto', -d.trasporti, { indenta: true });
   doc += riga('Costo del venduto', -(d.costoVenduto + d.trasporti), { forte: true });
   if (d.fvN) {
-    doc += riga('Ricavi vendita impianti fotovoltaici', d.fvRicavi, { indenta: true });
-    doc += riga('Costi degli impianti fotovoltaici venduti', -d.fvCosti, { indenta: true });
+    doc += riga('Altri ricavi da fotovoltaico (contratto ' + _andNum(d.fvRicavi, 2) + ' \u2212 costi ' + _andNum(d.fvCosti, 2) + ')', d.fvMargine, { indenta: true });
   }
   doc += riga('MARGINE LORDO', d.margineLordo, { forte: true });
   doc += riga('Personale', -(d.budget.personale || 0), { indenta: true, stima: true });
