@@ -1,3 +1,5 @@
+// VERSIONE 31/12/2026 a - Riepilogo: le note dei versamenti diversi dal dovuto sono in una
+//   tendina chiusa, che si apre con la freccetta.
 // VERSIONE 30/12/2026 a - Pagina a tre linguette (Riepilogo periodo, Corrispettivi e versamenti,
 //   Storico versamenti) con periodo scelto da una finestra. Riepilogo: venduto, carte, contanti
 //   con percentuali; casella unica del saldo versamenti (rosso = versato in meno, verde = in più
@@ -45,6 +47,7 @@ function _corrR2(v) {
 // Date Dal/Al (anche una sola) vincono su anno e mese. All'apertura: anno in corso.
 var _corrPer = null;
 var _corrTab = 'corr-tab-riepilogo';
+var _corrNoteAperte = false; // tendina delle note dei versamenti nel riepilogo
 
 function _corrPerDefault() {
   return { anno: _corrOggi().substring(0, 4), mese: '', da: '', a: '' };
@@ -363,8 +366,14 @@ function _corrRenderRiepilogo() {
   // Note dei versamenti che non coincidono col dovuto
   var conDiff = (_corrData.versamenti || []).filter(function(v) { return Math.abs(Number(v._diff || 0)) >= 0.01; });
   if (conDiff.length) {
-    h += '<div style="margin-top:10px;padding-top:10px;border-top:0.5px solid ' + st.bordo + '">';
-    h += '<div style="font-size:11px;font-weight:600;color:' + st.col + ';text-transform:uppercase;letter-spacing:0.4px;margin-bottom:4px">Versamenti diversi dal dovuto, con la nota scritta alla registrazione</div>';
+    // v31/12/2026 a — tendina: chiusa finche' non si clicca la freccetta; resta
+    // com'e' (aperta o chiusa) quando si cambia periodo o si ridisegna la pagina.
+    var nMeno = conDiff.filter(function(v) { return Number(v._diff) < 0; }).length;
+    var nPiu = conDiff.length - nMeno;
+    h += '<details id="corr-note-vers"' + (_corrNoteAperte ? ' open' : '') + ' ontoggle="_corrNoteAperte=this.open" style="margin-top:10px;padding-top:10px;border-top:0.5px solid ' + st.bordo + '">';
+    h += '<summary style="cursor:pointer;font-size:11px;font-weight:600;color:' + st.col + ';text-transform:uppercase;letter-spacing:0.4px">Versamenti diversi dal dovuto, con la nota scritta alla registrazione'
+      + ' <span style="text-transform:none;letter-spacing:0;font-weight:400">\u00b7 ' + conDiff.length + (nMeno ? ' \u00b7 ' + nMeno + ' in meno' : '') + (nPiu ? ' \u00b7 ' + nPiu + ' in pi\u00f9' : '') + '</span></summary>';
+    h += '<div style="margin-top:6px">';
     conDiff.slice(0, 20).forEach(function(v) {
       var d = Number(v._diff);
       h += '<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;font-size:12px;padding:3px 0;color:var(--text)">'
@@ -373,7 +382,7 @@ function _corrRenderRiepilogo() {
         + '<span style="flex:1;min-width:160px">' + (v.note ? esc(v.note) : '<span style="color:var(--text-muted)">nessuna nota</span>') + (v._fuori ? ' <span style="color:var(--text-muted)">(copre anche giorni fuori dal periodo)</span>' : '') + '</span></div>';
     });
     if (conDiff.length > 20) h += '<div style="font-size:11px;color:var(--text-muted);margin-top:4px">e altri ' + (conDiff.length - 20) + ': vedi la linguetta Storico versamenti</div>';
-    h += '</div>';
+    h += '</div></details>';
   }
   h += '</div>';
 
